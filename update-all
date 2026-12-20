@@ -36,7 +36,7 @@ _upd_claude_plugins() {
   local _list _p _failed=0
   _list=$(claude plugin list --json 2>/dev/null) || return 0
   [[ $_list == '[]' || -z $_list ]] && return 0
-  _plugins=(${(f)"$(echo "$_list" | jq -r '.[] | select(.id | test("@inline$|@skills-dir$|@synced$") | not) | .id' 2>/dev/null)"})
+  _plugins=(${(f)"$(echo "$_list" | jq -r '.[] | select(.id | test("@inline$|@skills-dir$|@synced$|@builtin$") | not) | .id' 2>/dev/null)"})
   (( ${#_plugins} == 0 )) && return 0
   for _p in "${_plugins[@]}"; do
     [[ -n $_p ]] || continue
@@ -46,19 +46,85 @@ _upd_claude_plugins() {
 }
 
 # Section functions: one behavior each, stdin closed for non-interactive ones.
-# Chaining uses && so an early failure is never masked by a later success.
-_s_brew()            { { brew update && brew upgrade && brew cleanup; } </dev/null }
+# Each step runs even if an earlier step fails; any failure fails the section.
+_s_brew() {
+  local _rc=0
+  {
+    brew update || _rc=1
+    brew upgrade || _rc=1
+    brew cleanup || _rc=1
+  } </dev/null
+  return $_rc
+}
 _s_omz()             { { zsh "${ZSH:-$HOME/.oh-my-zsh}/tools/upgrade.sh"; } </dev/null }
-_s_npm()             { { npm install -g npm && npm update -g; } </dev/null }
-_s_bun()             { { bun upgrade || print -- '  warning: bun upgrade failed (GitHub API rate limit? try GITHUB_TOKEN=$(gh auth token) bun upgrade)'; bun update -g; } </dev/null }
+_s_npm() {
+  local _rc=0
+  {
+    npm install -g npm || _rc=1
+    npm update -g || _rc=1
+  } </dev/null
+  return $_rc
+}
+_s_bun() {
+  local _rc=0
+  {
+    bun upgrade || print -- '  warning: bun upgrade failed (GitHub API rate limit? try GITHUB_TOKEN=$(gh auth token) bun upgrade)'
+    bun update -g || _rc=1
+  } </dev/null
+  return $_rc
+}
 _s_rustup()          { { rustup update; } </dev/null }
-_s_opencode()        { { opencode update && opencode plugin update; } </dev/null }
+_s_opencode() {
+  local _rc=0
+  {
+    opencode update || _rc=1
+    opencode plugin update || _rc=1
+  } </dev/null
+  return $_rc
+}
 _s_opencode_svc()    { { opencode service restart; } </dev/null }
-_s_claude()          { { claude update && _upd_claude_marketplaces && _upd_claude_plugins; } </dev/null }
-_s_pi()              { { pi update --all && pi update --models; } </dev/null }
-_s_copilot()         { { copilot update && _upd_copilot_marketplaces && copilot plugin update --all; } </dev/null }
-_s_crush()           { { crush update-providers && crush update-providers --source=hyper; } </dev/null }
-_s_uv()              { { uv self update && uv tool upgrade --all; } </dev/null }
+_s_claude() {
+  local _rc=0
+  {
+    claude update || _rc=1
+    _upd_claude_marketplaces
+    _upd_claude_plugins || _rc=1
+  } </dev/null
+  return $_rc
+}
+_s_pi() {
+  local _rc=0
+  {
+    pi update --all || _rc=1
+    pi update --models || _rc=1
+  } </dev/null
+  return $_rc
+}
+_s_copilot() {
+  local _rc=0
+  {
+    copilot update || _rc=1
+    _upd_copilot_marketplaces
+    copilot plugin update --all || _rc=1
+  } </dev/null
+  return $_rc
+}
+_s_crush() {
+  local _rc=0
+  {
+    crush update-providers || _rc=1
+    crush update-providers --source=hyper || _rc=1
+  } </dev/null
+  return $_rc
+}
+_s_uv() {
+  local _rc=0
+  {
+    uv self update || _rc=1
+    uv tool upgrade --all || _rc=1
+  } </dev/null
+  return $_rc
+}
 _s_gh()              { { gh extension upgrade --all; } </dev/null }
 _s_pipx()            { { pipx upgrade-all; } </dev/null }
 _s_cargo_pkgs()      { { cargo install-update -a; } </dev/null }
@@ -67,7 +133,15 @@ _s_cargo_pkgs()      { { cargo install-update -a; } </dev/null }
 # deliberately absent: it pops a GUI dialog and would hang a headless run.
 _s_softwareupdate()  { { sudo softwareupdate -i -a; } </dev/null }
 _s_mas()             { { mas upgrade; } </dev/null }
-_s_apt()             { { sudo apt update && sudo apt full-upgrade -y && sudo apt autoremove -y; } </dev/null }
+_s_apt() {
+  local _rc=0
+  {
+    sudo apt update || _rc=1
+    sudo apt full-upgrade -y || _rc=1
+    sudo apt autoremove -y || _rc=1
+  } </dev/null
+  return $_rc
+}
 
 _upd_usage() {
   print -- "Usage: update-all [-h|--help]"
@@ -90,23 +164,23 @@ update-all() {
   fi
   local -a _upd_failed _upd_skipped
   _upd_run() {  # _upd_run <label> <function> [ok-pattern ...]
-    local _label=$1 _func=$2 _start=$SECONDS _out _rc _ok=0 _p
+    local _label=$1 _func=$2 _start=$SECONDS _out="" _rc _ok=0 _p _tmp=""
     shift 2
     print -- "${_c_bold}${_c_cyan}━━━ ${_label} ━━━${_c_reset}"
     if (( $# > 0 )); then
-      if [[ -f /dev/stderr ]]; then
-        # stderr is a regular file (e.g. update-all >log 2>&1): tee /dev/stderr
-        # would reopen it with an independent offset and clobber the log.
-        # Capture first, then replay to stderr.
-        _out=$("$_func" 2>&1)
-        _rc=$?
-        print -r -- "$_out" >&2
+      # tee keeps output live on stdout and stores a copy for ok-pattern matching.
+      _tmp=$(mktemp "${TMPDIR:-/tmp}/update-all.XXXXXX") || _tmp=""
+      if [[ -n $_tmp ]]; then
+        "$_func" 2>&1 | tee "$_tmp"
+        _rc=${pipestatus[1]}
+        _out=$(<"$_tmp")
+        rm -f "$_tmp"
       else
-        _out=$("$_func" 2>&1 | tee /dev/stderr; exit ${pipestatus[1]})
+        "$_func" 2>&1
         _rc=$?
       fi
     else
-      "$_func"
+      "$_func" 2>&1
       _rc=$?
     fi
     if (( _rc == 0 )); then
@@ -123,6 +197,7 @@ update-all() {
     else
       print -- "${_c_red}✗${_c_reset} ${_label} failed"
       _upd_failed+=("$_label")
+      return 1
     fi
   }
   _upd_if() {  # _upd_if <tool> <label> <function> [ok-pattern ...]

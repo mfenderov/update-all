@@ -9,13 +9,7 @@ curl -fsSL https://raw.githubusercontent.com/mfenderov/update-all/main/update-al
 chmod +x ~/.local/bin/update-all
 ```
 
-Optional wrapper for `~/.zshrc` (keeps the function name stable if the file moves):
-
-```sh
-update-all() {
-  "$HOME/.local/bin/update-all" "$@"
-}
-```
+Make sure `~/.local/bin` is on your `PATH`.
 
 Pin to a version instead of `main` by replacing `main` with a tag, e.g. `v1.0.0`.
 
