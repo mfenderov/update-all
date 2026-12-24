@@ -1,6 +1,6 @@
 # update-all
 
-One command to update everything. Runs on macOS and Linux.
+One command to update everything on macOS and Linux.
 
 ## Install
 
@@ -9,65 +9,47 @@ curl -fsSL https://github.com/mfenderov/update-all/releases/latest/download/upda
 chmod +x ~/.local/bin/update-all
 ```
 
-Make sure `~/.local/bin` is on your `PATH`.
-
-Pin to a specific release by using `releases/download/<tag>/update-all`, e.g.:
-
-```sh
-curl -fsSL https://github.com/mfenderov/update-all/releases/download/v1.0.0/update-all -o ~/.local/bin/update-all
-```
+Make sure `~/.local/bin` is on your `PATH`. To pin a release, use
+`releases/download/<tag>/update-all` (for example `v1.0.0`).
 
 ## Usage
 
 ```sh
 update-all [-h|--help]
-UPD_ALL_OS=1 update-all                 # include the machine itself (needs sudo)
-UPD_ALL_RESTART_SERVICE=1 update-all   # allow opencode service restart inside an opencode terminal
-UPD_ALL_NO_SELF_UPDATE=1 update-all    # skip automatic self-update from GitHub Releases
-UPD_ALL_URL=<url> update-all           # override self-update release asset URL
-UPD_ALL_SHA256_URL=<url> update-all    # override checksum URL (default: ${UPD_ALL_URL}.sha256)
 ```
 
-### Self-update
+| Env | Effect |
+| --- | --- |
+| `UPD_ALL_OS=1` | Include OS updates (needs sudo): macOS `softwareupdate` + `mas`, Linux `apt full-upgrade` + `do-release-upgrade` |
+| `UPD_ALL_RESTART_SERVICE=1` | Allow opencode service restart inside an opencode terminal |
+| `UPD_ALL_NO_SELF_UPDATE=1` | Skip automatic self-update |
+| `UPD_ALL_URL=<url>` | Override self-update release asset URL |
+| `UPD_ALL_SHA256_URL=<url>` | Override checksum URL (default: `${UPD_ALL_URL}.sha256`) |
 
-Before running tool updates, `update-all` fetches the latest GitHub Release
-(`releases/latest/download/update-all` and `update-all.sha256`), verifies the
-SHA-256 checksum (`sha256sum` or `shasum -a 256`), checks the shebang and
-`zsh -fn` syntax, atomically replaces the script (preserving its mode), and
-re-`exec`s immediately so fixes apply in the same run. If the fetch, checksum,
-or validation fails, it prints a warning and continues with the current copy.
+Before running tools, `update-all` checks the latest GitHub Release, verifies
+`update-all.sha256` with `sha256sum`/`shasum`, syntax-checks with `zsh -fn`,
+atomically replaces itself, and re-execs. Fetch, checksum, or validation
+failures warn and continue with the current copy.
 
-Set `UPD_ALL_NO_SELF_UPDATE=1` when testing local edits, or point `UPD_ALL_URL`
-(and optionally `UPD_ALL_SHA256_URL`) at a specific release tag URL to pin a
-version.
+## What it updates
+
+brew, oh-my-zsh, npm globals (+npm), bun globals (+bun), rustup, opencode
+(+plugins, +service restart), claude (+marketplace, +plugins), pi, copilot,
+crush providers, uv tools, gh extensions, pipx, cargo packages.
+
+Non-interactive sections run with stdin closed and fail fast instead of hanging;
+missing tools are reported as skipped, not failures. `xcode-select --install`
+is omitted because it opens a GUI dialog.
+
+Apple Silicon brew (`/opt/homebrew/bin`, with Intel `/usr/local/bin` fallback)
+is added to `PATH` when missing, so the script works from launchd/cron/ssh.
 
 ## Releasing
 
-Tag a commit on `main` and push the tag to trigger `.github/workflows/release.yml`,
-which runs the syntax and test checks, generates `update-all.sha256`, and
-publishes the GitHub Release:
+Tag `main` and push the tag; `.github/workflows/release.yml` runs the checks,
+generates `update-all.sha256`, and publishes the GitHub Release:
 
 ```sh
 git tag v1.0.0
 git push origin v1.0.0
 ```
-
-## What it updates
-
-brew, oh-my-zsh, npm globals (+npm itself), bun globals (+bun itself), rustup,
-opencode (+plugins, +service restart), claude (+marketplace, +plugins),
-pi, copilot, crush providers, uv tools, gh extensions, pipx, cargo packages.
-
-The machine itself is opt-in via `UPD_ALL_OS=1` (needs sudo):
-
-- macOS: `softwareupdate -i -a` (macOS, Safari, Xcode CLT, firmware) + `mas upgrade` (Xcode.app and App Store apps)
-- Linux: `apt full-upgrade` + `do-release-upgrade` (stays interactive on purpose)
-
-Every non-interactive section runs with stdin closed. Anything that wants
-confirmation fails fast instead of hanging a daemon/cron/launchd run.
-Missing tools are reported as skipped, not as failures.
-
-## macOS notes
-
-- Apple Silicon brew (`/opt/homebrew/bin`) is added to `PATH` when missing, so the script also works from launchd/cron/ssh. Intel (`/usr/local/bin`) fallback included.
-- `xcode-select --install` is deliberately absent: it pops a GUI dialog and would hang a headless run.
