@@ -6,12 +6,18 @@
 #                                  macOS: softwareupdate + mas
 #                                  Linux: apt + release-upgrade
 #      UPD_ALL_RESTART_SERVICE=1   allow opencode service restart inside an opencode terminal
+#      UPD_ALL_NO_SELF_UPDATE=1    skip automatic self-update from GitHub Releases
+#      UPD_ALL_URL=<url>           override self-update release asset URL
+#      UPD_ALL_SHA256_URL=<url>    override checksum URL (default: ${UPD_ALL_URL}.sha256)
 #
 # Policy: every non-interactive section runs with stdin closed. Anything that
 # wants confirmation fails fast (red, continue) instead of hanging the run.
 
 emulate -L zsh
 setopt pipe_fail 2>/dev/null || setopt pipefail 2>/dev/null || true
+
+# Capture resolved script path at top level; zsh sets $0 to the function name inside functions.
+_UPD_SELF=${0:A}
 
 # Apple Silicon brew lives outside the default PATH in non-interactive shells
 # (launchd, cron, ssh without login). Pick it up when present.
@@ -143,6 +149,106 @@ _s_apt() {
   return $_rc
 }
 
+_upd_sha256_file() {
+  local _file=$1 _hash _rest
+  if command -v sha256sum >/dev/null; then
+    IFS=$' \t' read -r _hash _rest < <(sha256sum "$_file" 2>/dev/null) || return 1
+  elif command -v shasum >/dev/null; then
+    IFS=$' \t' read -r _hash _rest < <(shasum -a 256 "$_file" 2>/dev/null) || return 1
+  else
+    return 1
+  fi
+  print -r -- "${_hash:l}"
+}
+
+_upd_verify_sha256() {
+  local _file=$1 _sha_file=$2 _expected="" _rest _actual
+  IFS=$' \t' read -r _expected _rest < "$_sha_file" || return 1
+  [[ $_expected =~ '^[0-9a-fA-F]{64}$' ]] || return 1
+  _actual=$(_upd_sha256_file "$_file") || return 1
+  [[ ${_expected:l} == "$_actual" ]]
+}
+
+_upd_self_update() {
+  [[ ${UPD_ALL_REEXEC:-0} == 1 ]] && return 0
+  print -- "${_c_bold}${_c_cyan}━━━ update-all (self) ━━━${_c_reset}"
+  if [[ ${UPD_ALL_NO_SELF_UPDATE:-0} == 1 ]]; then
+    print -- "  skipped: UPD_ALL_NO_SELF_UPDATE=1"
+    _upd_skipped+=("update-all (self)")
+    return 0
+  fi
+  if ! command -v curl >/dev/null; then
+    print -- "  skipped: curl not installed"
+    _upd_skipped+=("update-all (self)")
+    return 0
+  fi
+  if [[ ! -f $_UPD_SELF || ! -r $_UPD_SELF || ! -w $_UPD_SELF || ! -w ${_UPD_SELF:h} ]]; then
+    print -- "  skipped: script or directory is not writable"
+    _upd_skipped+=("update-all (self)")
+    return 0
+  fi
+  local _cur_shebang="" _new_shebang="" _url _sha_url _tmp="" _sha_tmp=""
+  IFS= read -r _cur_shebang < "$_UPD_SELF" || _cur_shebang=""
+  if [[ $_cur_shebang != '#!/usr/bin/env zsh' ]]; then
+    print -- "  skipped: target is not a zsh update-all script"
+    _upd_skipped+=("update-all (self)")
+    return 0
+  fi
+  if ! command -v sha256sum >/dev/null && ! command -v shasum >/dev/null; then
+    print -- "  warning: no sha256 tool found (need sha256sum or shasum)"
+    return 0
+  fi
+  _url=${UPD_ALL_URL:-https://github.com/mfenderov/update-all/releases/latest/download/update-all}
+  _sha_url=${UPD_ALL_SHA256_URL:-${_url}.sha256}
+  setopt local_traps
+  trap '[[ -n ${_tmp:-} ]] && rm -f "$_tmp"; [[ -n ${_sha_tmp:-} ]] && rm -f "$_sha_tmp"; trap - INT; kill -INT $$' INT
+  trap '[[ -n ${_tmp:-} ]] && rm -f "$_tmp"; [[ -n ${_sha_tmp:-} ]] && rm -f "$_sha_tmp"; trap - TERM; kill -TERM $$' TERM
+  trap '[[ -n ${_tmp:-} ]] && rm -f "$_tmp"; [[ -n ${_sha_tmp:-} ]] && rm -f "$_sha_tmp"; trap - HUP; kill -HUP $$' HUP
+  {
+    if ! _tmp=$(mktemp "${_UPD_SELF:h}/.update-all.XXXXXX" 2>/dev/null) || ! _sha_tmp=$(mktemp "${_UPD_SELF:h}/.update-all.sha256.XXXXXX" 2>/dev/null); then
+      print -- "  warning: could not create temp file for self-update"
+      return 0
+    fi
+    if ! cp -p "$_UPD_SELF" "$_tmp" 2>/dev/null; then
+      print -- "  warning: could not prepare temp file for self-update"
+      return 0
+    fi
+    if ! curl -fsSL --max-time 15 -o "$_tmp" -- "$_url" </dev/null 2>/dev/null; then
+      print -- "  warning: failed to fetch self-update from ${_url}"
+      return 0
+    fi
+    if ! curl -fsSL --max-time 15 -o "$_sha_tmp" -- "$_sha_url" </dev/null 2>/dev/null; then
+      print -- "  warning: failed to fetch checksum from ${_sha_url}"
+      return 0
+    fi
+    if ! _upd_verify_sha256 "$_tmp" "$_sha_tmp"; then
+      print -- "  warning: self-update checksum verification failed"
+      return 0
+    fi
+    IFS= read -r _new_shebang < "$_tmp" || _new_shebang=""
+    if [[ ! -s $_tmp || $_new_shebang != '#!/usr/bin/env zsh' ]] || ! zsh -fn "$_tmp" >/dev/null 2>&1; then
+      print -- "  warning: fetched self-update failed validation"
+      return 0
+    fi
+    if cmp -s "$_tmp" "$_UPD_SELF"; then
+      print -- "${_c_green}✓${_c_reset} update-all (self) already current"
+      return 0
+    fi
+    if ! mv -f "$_tmp" "$_UPD_SELF" 2>/dev/null; then
+      print -- "  warning: failed to replace ${_UPD_SELF}"
+      return 0
+    fi
+    _tmp=""
+    rm -f "$_sha_tmp"
+    _sha_tmp=""
+    print -- "${_c_green}✓${_c_reset} update-all (self) updated; re-running"
+    exec env UPD_ALL_REEXEC=1 zsh "$_UPD_SELF" "$@"
+  } always {
+    [[ -n ${_tmp:-} ]] && rm -f "$_tmp"
+    [[ -n ${_sha_tmp:-} ]] && rm -f "$_sha_tmp"
+  }
+}
+
 _upd_usage() {
   print -- "Usage: update-all [-h|--help]"
   print -- "Updates brew, oh-my-zsh, npm/bun globals, rustup, opencode, claude, pi,"
@@ -150,6 +256,9 @@ _upd_usage() {
   print -- "Env: UPD_ALL_OS=1 includes the machine itself (needs sudo):"
   print -- "       macOS: softwareupdate + mas.  Linux: apt + release-upgrade."
   print -- "     UPD_ALL_RESTART_SERVICE=1 allows service restart inside an opencode terminal."
+  print -- "     UPD_ALL_NO_SELF_UPDATE=1 skips automatic self-update from GitHub Releases."
+  print -- "     UPD_ALL_URL=<url> overrides the self-update release asset URL."
+  print -- "     UPD_ALL_SHA256_URL=<url> overrides the checksum URL (default: \${UPD_ALL_URL}.sha256)."
 }
 
 update-all() {
@@ -163,6 +272,7 @@ update-all() {
     _c_bold=$(tput bold) _c_cyan=$(tput setaf 6) _c_green=$(tput setaf 2) _c_red=$(tput setaf 1) _c_reset=$(tput sgr0)
   fi
   local -a _upd_failed _upd_skipped
+  _upd_self_update "$@"
   _upd_run() {  # _upd_run <label> <function> [ok-pattern ...]
     local _label=$1 _func=$2 _start=$SECONDS _out="" _rc _ok=0 _p _tmp=""
     shift 2
