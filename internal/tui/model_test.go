@@ -1,0 +1,580 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/mfenderov/update-all/v2/internal/updater"
+)
+
+// --- fake sections -------------------------------------------------------
+
+func testAvailableSection(id string) updater.Section {
+	return updater.Section{
+		ID:        id,
+		Label:     id,
+		Available: func() (bool, string) { return true, "" },
+		Run: func(ctx context.Context, emit updater.Emit) updater.Result {
+			return updater.Result{Status: updater.StatusOK}
+		},
+	}
+}
+
+func testUnavailableSection(id string) updater.Section {
+	sec := testAvailableSection(id)
+	sec.Available = func() (bool, string) { return false, "" }
+	return sec
+}
+
+func testInteractiveSection(id, cmdName string) updater.Section {
+	return updater.Section{
+		ID:        id,
+		Label:     id,
+		Available: func() (bool, string) { return true, "" },
+		Interactive: func() *exec.Cmd {
+			return exec.Command(cmdName)
+		},
+	}
+}
+
+// --- exec recorder -------------------------------------------------------
+
+type testExecRecorder struct {
+	cmds  []*exec.Cmd
+	dones []func(error) tea.Msg
+}
+
+func (r *testExecRecorder) exec(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd {
+	r.cmds = append(r.cmds, cmd)
+	r.dones = append(r.dones, done)
+	return func() tea.Msg { return nil }
+}
+
+func (r *testExecRecorder) lastCmd() *exec.Cmd {
+	if len(r.cmds) == 0 {
+		return nil
+	}
+	return r.cmds[len(r.cmds)-1]
+}
+
+func (r *testExecRecorder) lastDone() func(error) tea.Msg {
+	if len(r.dones) == 0 {
+		return nil
+	}
+	return r.dones[len(r.dones)-1]
+}
+
+// --- update helpers ------------------------------------------------------
+
+func sendKey(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	return sendMsg(m, msg)
+}
+
+func sendMsg(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	updated, cmd := m.Update(msg)
+	next, ok := updated.(Model)
+	if !ok {
+		// Update returned a different concrete model type; fail loudly via panic
+		// caught by the test harness as a failure.
+		panic(fmt.Sprintf("Update returned %T, want Model", updated))
+	}
+	return next, cmd
+}
+
+func runeKey(r rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: r, Text: string(r)}
+}
+
+func specialKey(code rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: code}
+}
+
+func ctrlCKey() tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+}
+
+func viewText(m Model) string {
+	return m.View().Content
+}
+
+func startRun(t *testing.T, m Model) Model {
+	t.Helper()
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseRunning {
+		t.Fatalf("phase = %v, want running; view:\n%s", m.phase, viewText(m))
+	}
+	return m
+}
+
+// --- tests ---------------------------------------------------------------
+
+func TestChecklistDefaultsAndToggles(t *testing.T) {
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"),
+			testInteractiveSection("release-upgrade", "do-release-upgrade"),
+			testUnavailableSection("missing-tool"),
+			testAvailableSection("npm"),
+		},
+	})
+
+	if len(m.available) != 3 {
+		t.Fatalf("available = %d sections, want 3", len(m.available))
+	}
+	wantChecked := []bool{true, false, true}
+	for i, want := range wantChecked {
+		if m.checked[i] != want {
+			t.Errorf("checked[%d] (%s) = %v, want %v", i, m.available[i].ID, m.checked[i], want)
+		}
+	}
+
+	// Unavailable absent from checklist rows, present by name in the view footer.
+	view := viewText(m)
+	if !strings.Contains(view, "missing-tool") {
+		t.Errorf("view does not mention unavailable section missing-tool:\n%s", view)
+	}
+	for _, name := range m.unavailable {
+		if name != "missing-tool" {
+			t.Errorf("unavailable = %v, want [missing-tool]", m.unavailable)
+		}
+	}
+
+	// Space toggles the current row.
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if m.checked[0] {
+		t.Error("space should have unchecked brew")
+	}
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if !m.checked[0] {
+		t.Error("second space should have re-checked brew")
+	}
+
+	// Down moves; navigation wraps (down from last -> first, up from first -> last).
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 after down", m.cursor)
+	}
+	m, _ = sendKey(m, runeKey('j'))
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2 after j", m.cursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 0 {
+		t.Fatalf("cursor = %d, want wrap to 0 after down from last", m.cursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyUp))
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want wrap to 2 after up from first", m.cursor)
+	}
+	m, _ = sendKey(m, runeKey('k'))
+	if m.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 after k", m.cursor)
+	}
+
+	// 'a' checks all when not all are checked, then unchecks all.
+	m, _ = sendKey(m, runeKey('a'))
+	for i, c := range m.checked {
+		if !c {
+			t.Errorf("after a (check all): checked[%d] = false, want true", i)
+		}
+	}
+	m, _ = sendKey(m, runeKey('a'))
+	for i, c := range m.checked {
+		if c {
+			t.Errorf("after a (uncheck all): checked[%d] = true, want false", i)
+		}
+	}
+}
+
+func TestEnterWithNoneSelectedStays(t *testing.T) {
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("brew"), testAvailableSection("npm")},
+	})
+	// Uncheck all via 'a' twice (defaults are all checked for these two).
+	m, _ = sendKey(m, runeKey('a'))
+	if m.checked[0] || m.checked[1] {
+		t.Fatal("setup: expected all unchecked after a from all-checked")
+	}
+
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseChecklist {
+		t.Fatalf("phase = %v, want checklist after enter with nothing selected", m.phase)
+	}
+	if !strings.Contains(viewText(m), "nothing selected") {
+		t.Errorf("view lacks 'nothing selected' note:\n%s", viewText(m))
+	}
+}
+
+func TestChecklistViewContainsKeysAndVersion(t *testing.T) {
+	m := NewModel(Options{
+		Version:  "v9.9.9",
+		Sections: []updater.Section{testAvailableSection("brew"), testAvailableSection("npm")},
+	})
+	v := m.View()
+	if !v.AltScreen {
+		t.Error("View().AltScreen = false, want true")
+	}
+	view := v.Content
+	for _, want := range []string{"update-all", "v9.9.9", "brew", "npm", "space", "enter", "q"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("checklist view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestSudoPreflight(t *testing.T) {
+	rec := &testExecRecorder{}
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("apt")},
+		Exec:     rec.exec,
+	})
+
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	if cmd == nil {
+		t.Fatal("enter with sudo section returned nil cmd, want Exec cmd for sudo -v")
+	}
+	got := rec.lastCmd()
+	if got == nil {
+		t.Fatal("Exec was not called for sudo preflight")
+	}
+	if strings.Join(got.Args, " ") != "sudo -v" {
+		t.Fatalf("sudo cmd = %v, want [sudo -v]", got.Args)
+	}
+	if m.phase != phaseChecklist || !m.awaitingSudo {
+		t.Fatalf("phase=%v awaitingSudo=%v, want checklist+awaitingSudo", m.phase, m.awaitingSudo)
+	}
+
+	// Failure: stay in checklist with inline error, nothing runs.
+	m, _ = sendMsg(m, sudoDoneMsg{err: errors.New("exit status 1")})
+	if m.phase != phaseChecklist {
+		t.Fatalf("phase = %v, want checklist after sudo failure", m.phase)
+	}
+	if m.awaitingSudo {
+		t.Error("awaitingSudo still true after sudo failure")
+	}
+	if len(m.selected) != 0 {
+		t.Errorf("selected = %v after sudo failure, want empty", m.selected)
+	}
+	if !strings.Contains(viewText(m), "sudo authentication failed") {
+		t.Errorf("view lacks sudo failure note:\n%s", viewText(m))
+	}
+
+	// Success path on a fresh model: enter again, then nil-error done -> running.
+	rec2 := &testExecRecorder{}
+	m2 := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("apt")},
+		Exec:     rec2.exec,
+	})
+	m2, _ = sendKey(m2, specialKey(tea.KeyEnter))
+	done := rec2.lastDone()
+	if done == nil {
+		t.Fatal("no sudo done callback captured")
+	}
+	m2, _ = sendMsg(m2, done(nil))
+	if m2.phase != phaseRunning {
+		t.Fatalf("phase = %v, want running after sudo success; view:\n%s", m2.phase, viewText(m2))
+	}
+}
+
+func TestInteractiveSectionHandover(t *testing.T) {
+	// Nil error: marked OK and the next section starts.
+	rec := &testExecRecorder{}
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testInteractiveSection("release-upgrade", "do-release-upgrade"),
+			testAvailableSection("next-tool"),
+		},
+		Exec: rec.exec,
+	})
+	// Interactive sections are unchecked by default; check it.
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	m = startRun(t, m)
+
+	got := rec.lastCmd()
+	if got == nil || strings.Join(got.Args, " ") != "do-release-upgrade" {
+		t.Fatalf("interactive Exec cmd = %v, want [do-release-upgrade]", got)
+	}
+	done := rec.lastDone()
+	if done == nil {
+		t.Fatal("no interactive done callback captured")
+	}
+	m, cmd := sendMsg(m, done(nil))
+	if m.results[0].Status != updater.StatusOK {
+		t.Errorf("interactive result = %+v, want OK", m.results[0])
+	}
+	if m.current != 1 {
+		t.Errorf("current = %d, want 1 (next section started)", m.current)
+	}
+	if cmd == nil {
+		t.Error("advancing past interactive section returned nil cmd, want bridge cmd for next")
+	}
+
+	// Error: Failed with the error as note.
+	rec2 := &testExecRecorder{}
+	m2 := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testInteractiveSection("release-upgrade", "do-release-upgrade")},
+		Exec:     rec2.exec,
+	})
+	m2, _ = sendKey(m2, specialKey(tea.KeySpace))
+	m2 = startRun(t, m2)
+	done2 := rec2.lastDone()
+	if done2 == nil {
+		t.Fatal("no interactive done callback captured (error case)")
+	}
+	m2, _ = sendMsg(m2, done2(errors.New("exit status 3")))
+	if m2.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary after sole interactive section fails", m2.phase)
+	}
+	if m2.results[0].Status != updater.StatusFailed {
+		t.Errorf("interactive error result = %+v, want Failed", m2.results[0])
+	}
+	if !strings.Contains(m2.results[0].Note, "exit status 3") {
+		t.Errorf("interactive error note = %q, want it to contain the error", m2.results[0].Note)
+	}
+	if m2.ExitCode() != 1 {
+		t.Errorf("ExitCode() = %d, want 1 after interactive failure", m2.ExitCode())
+	}
+}
+
+func TestCancelMovesToSummary(t *testing.T) {
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("one"),
+			testAvailableSection("two"),
+			testAvailableSection("three"),
+		},
+	})
+	m = startRun(t, m)
+
+	m, _ = sendKey(m, ctrlCKey())
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary after ctrl+c during run", m.phase)
+	}
+	if m.ExitCode() != 1 {
+		t.Errorf("ExitCode() = %d, want 1 after cancel", m.ExitCode())
+	}
+	if m.results[0].Status != updater.StatusFailed || m.results[0].Note != "cancelled" {
+		t.Errorf("current after cancel = %+v, want Failed/cancelled", m.results[0])
+	}
+	for i := 1; i < 3; i++ {
+		if m.results[i].Status != updater.StatusSkipped || m.results[i].Note != "cancelled" {
+			t.Errorf("remaining[%d] after cancel = %+v, want Skipped/cancelled", i, m.results[i])
+		}
+	}
+	if m.runCtx == nil || m.runCtx.Err() == nil {
+		t.Error("run context not cancelled after ctrl+c")
+	}
+}
+
+func TestSummaryNavigationAndExitCode(t *testing.T) {
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("good"),
+			testAvailableSection("bad"),
+			testAvailableSection("bad-two"),
+		},
+	})
+	m = startRun(t, m)
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	m, _ = sendMsg(m, lineMsg{index: 1, line: "bad output line"})
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{Status: updater.StatusFailed, Note: "boom"}})
+	m, _ = sendMsg(m, lineMsg{index: 2, line: "second output line"})
+	m, _ = sendMsg(m, doneMsg{index: 2, result: updater.Result{Status: updater.StatusFailed, Note: "kaboom"}})
+
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary; view:\n%s", m.phase, viewText(m))
+	}
+	view := viewText(m)
+	for _, want := range []string{"bad", "boom", "bad-two", "kaboom"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("summary view missing %q:\n%s", want, view)
+		}
+	}
+	if m.ExitCode() != 1 {
+		t.Errorf("ExitCode() = %d, want 1 with failures", m.ExitCode())
+	}
+
+	// Arrows move the failure selection; enter toggles the log viewer.
+	if m.failCursor != 0 {
+		t.Fatalf("failCursor = %d, want 0 initially", m.failCursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.failCursor != 1 {
+		t.Fatalf("failCursor = %d, want 1 after down", m.failCursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if !m.showLog {
+		t.Fatal("showLog = false after enter on a failure, want true")
+	}
+	if !strings.Contains(viewText(m), "second output line") {
+		t.Errorf("log viewer does not show selected failure log:\n%s", viewText(m))
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if m.showLog {
+		t.Error("showLog still true after second enter, want toggled off")
+	}
+
+	// q quits with exit code 1.
+	m, cmd := sendKey(m, runeKey('q'))
+	if !m.quitting {
+		t.Error("quitting = false after q in summary")
+	}
+	if cmd == nil {
+		t.Fatal("q in summary returned nil cmd, want tea.Quit")
+	}
+	if msg := cmd(); msg == nil {
+		t.Error("q cmd returned nil msg, want QuitMsg")
+	}
+	if m.ExitCode() != 1 {
+		t.Errorf("ExitCode() after q = %d, want 1", m.ExitCode())
+	}
+
+	// All-ok run: exit code 0.
+	ok := NewModel(Options{Version: "test", Sections: []updater.Section{testAvailableSection("good")}})
+	ok = startRun(t, ok)
+	ok, _ = sendMsg(ok, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	if ok.phase != phaseSummary {
+		t.Fatalf("all-ok phase = %v, want summary", ok.phase)
+	}
+	if ok.ExitCode() != 0 {
+		t.Errorf("all-ok ExitCode() = %d, want 0", ok.ExitCode())
+	}
+	ok, _ = sendKey(ok, runeKey('q'))
+	if !ok.quitting || ok.ExitCode() != 0 {
+		t.Errorf("all-ok after q: quitting=%v ExitCode=%d, want true/0", ok.quitting, ok.ExitCode())
+	}
+}
+
+func TestLogRingCapAndSanitizedLines(t *testing.T) {
+	m := NewModel(Options{Version: "test", Sections: []updater.Section{testAvailableSection("noisy")}})
+	m = startRun(t, m)
+
+	for i := 1; i <= 2505; i++ {
+		m, _ = sendMsg(m, lineMsg{index: 0, line: fmt.Sprintf("line %d", i)})
+	}
+	log := m.logs[0]
+	if len(log) != 2000 {
+		t.Fatalf("stored log length = %d, want 2000", len(log))
+	}
+	if log[0] != "line 506" {
+		t.Errorf("first retained line = %q, want %q", log[0], "line 506")
+	}
+	if log[len(log)-1] != "line 2505" {
+		t.Errorf("last retained line = %q, want %q", log[len(log)-1], "line 2505")
+	}
+
+	// Hostile lines are sanitized before storage.
+	m, _ = sendMsg(m, lineMsg{index: 0, line: "ok\x1b[31mred\x1b[0m\x07end"})
+	stored := m.logs[0][len(m.logs[0])-1]
+	if strings.ContainsRune(stored, '\x1b') || strings.ContainsRune(stored, '\a') {
+		t.Errorf("stored line contains escape/control bytes: %q", stored)
+	}
+	if stored != "okredend" {
+		t.Errorf("sanitized line = %q, want %q", stored, "okredend")
+	}
+}
+
+func TestTinyTerminalDoesNotPanic(t *testing.T) {
+	sizes := []tea.WindowSizeMsg{
+		{Width: 20, Height: 5},
+		{Width: 60, Height: 15},
+		{Width: 120, Height: 40},
+		{Width: 0, Height: 0},
+	}
+
+	// Checklist at every size.
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"), testAvailableSection("npm"),
+			testAvailableSection("pnpm"), testAvailableSection("bun"),
+		},
+	})
+	if viewText(m) == "" {
+		t.Error("checklist view empty before first WindowSizeMsg")
+	}
+	for _, size := range sizes {
+		m, _ = sendMsg(m, size)
+		if viewText(m) == "" {
+			t.Errorf("checklist view empty at %dx%d", size.Width, size.Height)
+		}
+	}
+
+	// Running at every size.
+	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 20, Height: 5})
+	m = startRun(t, m)
+	m, _ = sendMsg(m, lineMsg{index: 0, line: "some output"})
+	for _, size := range sizes {
+		m, _ = sendMsg(m, size)
+		if viewText(m) == "" {
+			t.Errorf("running view empty at %dx%d", size.Width, size.Height)
+		}
+	}
+
+	// Summary at every size (fail first, succeed the rest for a mixed view).
+	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusFailed, Note: "boom"}})
+	for i := 1; i < 4; i++ {
+		m, _ = sendMsg(m, doneMsg{index: i, result: updater.Result{Status: updater.StatusOK}})
+	}
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+	for _, size := range sizes {
+		m, _ = sendMsg(m, size)
+		if viewText(m) == "" {
+			t.Errorf("summary view empty at %dx%d", size.Width, size.Height)
+		}
+		// Also with the log viewer open.
+		m2 := m
+		m2.showLog = true
+		if viewText(m2) == "" {
+			t.Errorf("summary log view empty at %dx%d", size.Width, size.Height)
+		}
+	}
+}
+
+func TestProgressAndStatusGlyphs(t *testing.T) {
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("one"),
+			testAvailableSection("two"),
+			testAvailableSection("three"),
+		},
+	})
+	m = startRun(t, m)
+
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	view := viewText(m)
+	if !strings.Contains(view, "1/3") {
+		t.Errorf("running view missing progress 1/3:\n%s", view)
+	}
+	if !strings.Contains(view, "✓") {
+		t.Errorf("running view missing ok glyph:\n%s", view)
+	}
+
+	m, _ = sendMsg(m, lineMsg{index: 1, line: "working"})
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{Status: updater.StatusFailed, Note: "nope"}})
+	view = viewText(m)
+	if !strings.Contains(view, "2/3") {
+		t.Errorf("running view missing progress 2/3:\n%s", view)
+	}
+	if !strings.Contains(view, "✓") || !strings.Contains(view, "✗") {
+		t.Errorf("running view missing ok/failed glyphs:\n%s", view)
+	}
+}

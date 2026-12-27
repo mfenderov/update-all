@@ -1,0 +1,605 @@
+package tui
+
+import (
+	"context"
+	"os/exec"
+	"time"
+
+	"charm.land/bubbles/v2/progress"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/mfenderov/update-all/v2/internal/updater"
+)
+
+// Options configures the TUI model.
+type Options struct {
+	Version  string
+	Sections []updater.Section
+	// Exec hands a command to the terminal. Nil => tea.ExecProcess. Used for
+	// sudo -v and interactive sections; tests inject a recorder.
+	Exec func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+}
+
+type phase int
+
+const (
+	phaseChecklist phase = iota
+	phaseRunning
+	phaseSummary
+)
+
+// Messages produced while a run is in flight.
+type lineMsg struct {
+	index int
+	line  string
+}
+
+type doneMsg struct {
+	index  int
+	result updater.Result
+}
+
+// sudoDoneMsg is delivered when the sudo -v preflight finishes.
+type sudoDoneMsg struct {
+	err error
+}
+
+// interactiveDoneMsg is delivered when an interactive section finishes.
+type interactiveDoneMsg struct {
+	index int
+	err   error
+}
+
+const (
+	defaultWidth  = 80
+	defaultHeight = 24
+)
+
+// Model is the Bubble Tea model for update-all.
+type Model struct {
+	version     string
+	available   []updater.Section
+	unavailable []string
+	checked     []bool
+	cursor      int
+	offset      int
+
+	phase        phase
+	note         string
+	width        int
+	height       int
+	quitting     bool
+	awaitingSudo bool
+
+	execFn func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+
+	selected            []updater.Section
+	results             []updater.Result
+	finished            []bool
+	logs                [][]string
+	durations           []time.Duration
+	current             int
+	runOffset           int
+	runCtx              context.Context
+	cancel              context.CancelFunc
+	events              chan runMsg
+	startedAt           time.Time
+	sectionStartedAt    time.Time
+	followTail          bool
+	runViewport         viewport.Model
+	awaitingInteractive bool
+
+	failCursor      int
+	showLog         bool
+	summaryViewport viewport.Model
+
+	spinner  spinner.Model
+	progress progress.Model
+}
+
+// NewModel builds the checklist model from opts.
+func NewModel(opts Options) Model {
+	m := Model{
+		version:  opts.Version,
+		width:    defaultWidth,
+		height:   defaultHeight,
+		spinner:  spinner.New(spinner.WithSpinner(spinner.Dot)),
+		progress: progress.New(progress.WithoutPercentage()),
+	}
+	if m.version == "" {
+		m.version = "dev"
+	}
+	m.execFn = opts.Exec
+	if m.execFn == nil {
+		m.execFn = func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd {
+			return tea.ExecProcess(cmd, tea.ExecCallback(done))
+		}
+	}
+	for _, sec := range opts.Sections {
+		if sectionAvailable(sec) {
+			m.available = append(m.available, sec)
+			m.checked = append(m.checked, updater.DefaultSelected(sec))
+		} else {
+			m.unavailable = append(m.unavailable, sectionLabel(sec))
+		}
+	}
+	m.runViewport = newViewport(m.viewportWidth(), m.logHeight())
+	m.summaryViewport = newViewport(m.viewportWidth(), m.summaryLogHeight())
+	m.progress.SetWidth(m.progressWidth())
+	return m
+}
+
+func newViewport(width, height int) viewport.Model {
+	vp := viewport.New(viewport.WithWidth(maxInt(width, 1)), viewport.WithHeight(maxInt(height, 1)))
+	vp.SoftWrap = true
+	return vp
+}
+
+func sectionAvailable(sec updater.Section) bool {
+	if sec.Available == nil {
+		return true
+	}
+	ok, _ := sec.Available()
+	return ok
+}
+
+func sectionLabel(sec updater.Section) string {
+	if sec.Label != "" {
+		return sec.Label
+	}
+	return sec.ID
+}
+
+// Init starts no command; the checklist is static until the user acts.
+func (m Model) Init() tea.Cmd { return nil }
+
+// ExitCode is 1 when any finished section failed, otherwise 0.
+func (m Model) ExitCode() int {
+	for i, result := range m.results {
+		if i < len(m.finished) && m.finished[i] && result.Status == updater.StatusFailed {
+			return 1
+		}
+	}
+	return 0
+}
+
+// Update dispatches messages by phase.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.handleResize(msg)
+		return m, nil
+	case tea.KeyPressMsg:
+		return m.updateKey(msg)
+	case spinner.TickMsg:
+		return m.updateTick(msg)
+	case lineMsg:
+		return m, m.handleLine(msg)
+	case doneMsg:
+		return m, m.handleDone(msg)
+	case sudoDoneMsg:
+		return m, m.handleSudoDone(msg)
+	case interactiveDoneMsg:
+		return m, m.handleInteractiveDone(msg)
+	default:
+		return m, nil
+	}
+}
+
+func (m *Model) handleResize(msg tea.WindowSizeMsg) {
+	if msg.Width > 0 {
+		m.width = msg.Width
+	}
+	if msg.Height > 0 {
+		m.height = msg.Height
+	}
+	m.progress.SetWidth(m.progressWidth())
+	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.available))
+	m.runOffset = adjustOffset(m.runOffset, m.current, m.runningCapacity(), len(m.selected))
+	m.prepareRunViewport()
+	if m.showLog {
+		m.syncSummaryViewport()
+	}
+}
+
+func (m Model) updateTick(msg spinner.TickMsg) (tea.Model, tea.Cmd) {
+	updated, cmd := m.spinner.Update(msg)
+	m.spinner = updated
+	if m.phase != phaseRunning || m.awaitingInteractive {
+		return m, nil
+	}
+	return m, cmd
+}
+
+func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch m.phase {
+	case phaseRunning:
+		return m.updateRunningKey(msg)
+	case phaseSummary:
+		return m.updateSummaryKey(msg)
+	default:
+		return m.updateChecklistKey(msg)
+	}
+}
+
+func keyName(msg tea.KeyPressMsg) string { return msg.String() }
+
+func quitModel(m Model) (tea.Model, tea.Cmd) {
+	m.quitting = true
+	return m, tea.Quit
+}
+
+// --- checklist -----------------------------------------------------------
+
+func (m Model) updateChecklistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.awaitingSudo {
+		return m, nil
+	}
+	switch keyName(msg) {
+	case "ctrl+c", "q":
+		return quitModel(m)
+	case "up", "k":
+		m.moveCursor(-1)
+		return m, nil
+	case "down", "j":
+		m.moveCursor(1)
+		return m, nil
+	case "space", " ":
+		m.toggleCurrent()
+		return m, nil
+	case "a":
+		m.toggleAll()
+		return m, nil
+	case "enter":
+		return m, m.confirmStart()
+	default:
+		return m, nil
+	}
+}
+
+func (m *Model) moveCursor(delta int) {
+	if len(m.available) == 0 {
+		return
+	}
+	n := len(m.available)
+	m.cursor = ((m.cursor+delta)%n + n) % n
+	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), n)
+}
+
+func (m *Model) toggleCurrent() {
+	if m.cursor < 0 || m.cursor >= len(m.checked) {
+		return
+	}
+	m.checked[m.cursor] = !m.checked[m.cursor]
+	m.note = ""
+}
+
+func (m *Model) toggleAll() {
+	if len(m.checked) == 0 {
+		return
+	}
+	all := true
+	for _, c := range m.checked {
+		if !c {
+			all = false
+		}
+	}
+	for i := range m.checked {
+		m.checked[i] = !all
+	}
+	m.note = ""
+}
+
+// selectedSections snapshots the checked available sections in order.
+func (m Model) selectedSections() []updater.Section {
+	var out []updater.Section
+	for i, sec := range m.available {
+		if i < len(m.checked) && m.checked[i] {
+			out = append(out, sec)
+		}
+	}
+	return out
+}
+
+func (m *Model) confirmStart() tea.Cmd {
+	selected := m.selectedSections()
+	if len(selected) == 0 {
+		m.note = "nothing selected — toggle at least one section"
+		return nil
+	}
+	m.note = ""
+	if updater.RequiresSudo(selected) {
+		m.awaitingSudo = true
+		return m.execFn(exec.Command("sudo", "-v"), func(err error) tea.Msg {
+			return sudoDoneMsg{err: err}
+		})
+	}
+	return m.beginRun(selected)
+}
+
+func (m *Model) handleSudoDone(msg sudoDoneMsg) tea.Cmd {
+	if !m.awaitingSudo {
+		return nil
+	}
+	m.awaitingSudo = false
+	if msg.err != nil {
+		m.note = "sudo authentication failed"
+		return nil
+	}
+	selected := m.selectedSections()
+	if len(selected) == 0 {
+		m.note = "nothing selected — toggle at least one section"
+		return nil
+	}
+	return m.beginRun(selected)
+}
+
+// --- run lifecycle -------------------------------------------------------
+
+func (m *Model) beginRun(selected []updater.Section) tea.Cmd {
+	m.phase = phaseRunning
+	m.selected = selected
+	m.results = make([]updater.Result, len(selected))
+	m.finished = make([]bool, len(selected))
+	m.logs = make([][]string, len(selected))
+	m.durations = make([]time.Duration, len(selected))
+	m.current = 0
+	m.runOffset = 0
+	m.failCursor = 0
+	m.showLog = false
+	m.followTail = true
+	m.awaitingInteractive = false
+	m.startedAt = time.Now()
+	m.runCtx, m.cancel = context.WithCancel(context.Background())
+	return m.startCurrentSection()
+}
+
+// startCurrentSection starts the section at m.current and returns its command.
+func (m *Model) startCurrentSection() tea.Cmd {
+	if m.current < 0 || m.current >= len(m.selected) {
+		return nil
+	}
+	m.sectionStartedAt = time.Now()
+	sec := m.selected[m.current]
+	if sec.Interactive != nil {
+		return m.startInteractive(sec)
+	}
+	m.events = make(chan runMsg, eventsBufferSize)
+	cmd := startSectionCmd(m.runCtx, m.current, sec, m.events)
+	return tea.Batch(cmd, m.spinner.Tick)
+}
+
+func (m *Model) startInteractive(sec updater.Section) tea.Cmd {
+	m.awaitingInteractive = true
+	index := m.current
+	return m.execFn(sec.Interactive(), func(err error) tea.Msg {
+		return interactiveDoneMsg{index: index, err: err}
+	})
+}
+
+func (m *Model) handleLine(msg lineMsg) tea.Cmd {
+	if m.phase != phaseRunning || m.awaitingInteractive {
+		return nil
+	}
+	if msg.index != m.current {
+		return nil
+	}
+	m.appendLog(msg.index, msg.line)
+	if m.events == nil {
+		return nil
+	}
+	return nextSectionCmd(m.events)
+}
+
+func (m *Model) handleDone(msg doneMsg) tea.Cmd {
+	if m.phase != phaseRunning || m.awaitingInteractive {
+		return nil
+	}
+	if msg.index != m.current || m.isFinished(msg.index) {
+		return nil
+	}
+	return m.advanceAfterResult(msg.index, msg.result)
+}
+
+func (m *Model) handleInteractiveDone(msg interactiveDoneMsg) tea.Cmd {
+	if m.phase != phaseRunning || !m.awaitingInteractive {
+		return nil
+	}
+	if msg.index != m.current || m.isFinished(msg.index) {
+		return nil
+	}
+	m.awaitingInteractive = false
+	result := updater.Result{Status: updater.StatusOK}
+	if msg.err != nil {
+		result = updater.Result{Status: updater.StatusFailed, Note: msg.err.Error()}
+	}
+	return m.advanceAfterResult(msg.index, result)
+}
+
+func (m *Model) isFinished(index int) bool {
+	return index >= 0 && index < len(m.finished) && m.finished[index]
+}
+
+// advanceAfterResult records a result and starts the next section or summary.
+func (m *Model) advanceAfterResult(index int, result updater.Result) tea.Cmd {
+	m.recordResult(index, result)
+	if index+1 >= len(m.selected) {
+		m.finishRun()
+		return nil
+	}
+	m.current = index + 1
+	m.runOffset = adjustOffset(m.runOffset, m.current, m.runningCapacity(), len(m.selected))
+	m.followTail = true
+	return m.startCurrentSection()
+}
+
+func (m *Model) recordResult(index int, result updater.Result) {
+	if index < 0 || index >= len(m.results) {
+		return
+	}
+	m.results[index] = result
+	m.finished[index] = true
+	m.durations[index] = time.Since(m.sectionStartedAt)
+}
+
+func (m *Model) finishRun() {
+	m.phase = phaseSummary
+	m.awaitingInteractive = false
+	m.failCursor = 0
+	m.showLog = false
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.syncSummaryViewport()
+}
+
+// cancelRun fails the current section, skips the rest, and shows the summary.
+func (m *Model) cancelRun() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.failCurrentAndRest()
+	m.phase = phaseSummary
+	m.awaitingInteractive = false
+	m.failCursor = 0
+	m.showLog = false
+	m.syncSummaryViewport()
+}
+
+func (m *Model) failCurrentAndRest() {
+	for i := range m.selected {
+		if m.isFinished(i) {
+			continue
+		}
+		if i == m.current {
+			m.recordResult(i, updater.Result{Status: updater.StatusFailed, Note: "cancelled"})
+			continue
+		}
+		if i > m.current {
+			m.results[i] = updater.Result{Status: updater.StatusSkipped, Note: "cancelled"}
+			m.finished[i] = true
+			m.durations[i] = 0
+		}
+	}
+}
+
+// --- running keys --------------------------------------------------------
+
+func (m Model) updateRunningKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
+	case "ctrl+c":
+		m.cancelRun()
+		return m, nil
+	case "pgup", "pgdown":
+		m.scrollRunViewport(msg)
+		return m, nil
+	default:
+		return m, nil
+	}
+}
+
+// prepareRunViewport syncs the stored run viewport size and (when following
+// the tail) scrolls it to the bottom of the current section's log.
+func (m *Model) prepareRunViewport() {
+	m.runViewport.SetWidth(m.viewportWidth())
+	m.runViewport.SetHeight(m.logHeight())
+	if m.current < 0 || m.current >= len(m.logs) {
+		return
+	}
+	m.runViewport.SetContent(joinLines(m.logs[m.current]))
+	if m.followTail {
+		m.runViewport.GotoBottom()
+	}
+}
+
+func (m *Model) scrollRunViewport(msg tea.KeyPressMsg) {
+	m.prepareRunViewport()
+	updated, _ := m.runViewport.Update(msg)
+	m.runViewport = updated
+	if keyName(msg) == "pgup" {
+		m.followTail = false
+	}
+	if keyName(msg) == "pgdown" {
+		m.followTail = m.runViewport.AtBottom()
+	}
+}
+
+// --- summary -------------------------------------------------------------
+
+func (m Model) updateSummaryKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch keyName(msg) {
+	case "ctrl+c", "q":
+		return quitModel(m)
+	case "up", "k":
+		m.moveFailCursor(-1)
+		return m, nil
+	case "down", "j":
+		m.moveFailCursor(1)
+		return m, nil
+	case "enter":
+		m.toggleLogViewer()
+		return m, nil
+	case "pgup", "pgdown":
+		m.scrollSummaryViewport(msg)
+		return m, nil
+	default:
+		return m, nil
+	}
+}
+
+func (m Model) failedIndexes() []int {
+	var out []int
+	for i, result := range m.results {
+		if m.isFinished(i) && result.Status == updater.StatusFailed {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func (m *Model) moveFailCursor(delta int) {
+	failed := m.failedIndexes()
+	if len(failed) == 0 {
+		return
+	}
+	m.failCursor = clampInt(m.failCursor+delta, 0, len(failed)-1)
+	if m.showLog {
+		m.syncSummaryViewport()
+	}
+}
+
+func (m *Model) toggleLogViewer() {
+	if len(m.failedIndexes()) == 0 {
+		return
+	}
+	m.showLog = !m.showLog
+	if m.showLog {
+		m.syncSummaryViewport()
+	}
+}
+
+func (m *Model) syncSummaryViewport() {
+	m.summaryViewport.SetWidth(m.viewportWidth())
+	m.summaryViewport.SetHeight(m.summaryLogHeight())
+	failed := m.failedIndexes()
+	if len(failed) == 0 {
+		m.summaryViewport.SetContent("")
+		return
+	}
+	index := failed[clampInt(m.failCursor, 0, len(failed)-1)]
+	if index < 0 || index >= len(m.logs) {
+		m.summaryViewport.SetContent("")
+		return
+	}
+	m.summaryViewport.SetContent(joinLines(m.logs[index]))
+}
+
+func (m *Model) scrollSummaryViewport(msg tea.KeyPressMsg) {
+	if !m.showLog {
+		return
+	}
+	updated, _ := m.summaryViewport.Update(msg)
+	m.summaryViewport = updated
+}
