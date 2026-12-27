@@ -1,55 +1,170 @@
 # update-all
 
-One command to update everything on macOS and Linux.
+One command to update development tools on macOS and Linux. `update-all` is a
+Go program with a terminal UI.
 
 ## Install
 
+With npm:
+
 ```sh
-curl -fsSL https://github.com/mfenderov/update-all/releases/latest/download/update-all -o ~/.local/bin/update-all
+npm install -g @mfenderov/update-all
+```
+
+With bun:
+
+```sh
+bun install -g @mfenderov/update-all
+```
+
+With Go:
+
+```sh
+go install github.com/mfenderov/update-all/v2@latest
+```
+
+From a GitHub Release, download the file for your platform, make it
+executable, and put it on your `PATH`:
+
+| Platform | File |
+| --- | --- |
+| Linux x86_64 | `update-all-linux-amd64` |
+| Linux ARM64 | `update-all-linux-arm64` |
+| macOS x86_64 | `update-all-darwin-amd64` |
+| macOS ARM64 | `update-all-darwin-arm64` |
+
+For example, on Linux x86_64:
+
+```sh
+curl -fsSL https://github.com/mfenderov/update-all/releases/latest/download/update-all-linux-amd64 -o ~/.local/bin/update-all
 chmod +x ~/.local/bin/update-all
 ```
 
-Make sure `~/.local/bin` is on your `PATH`. To pin a release, use
-`releases/download/<tag>/update-all` (for example `v1.0.0`).
+If an old shell-script copy is at `~/.local/bin/update-all`, remove it first.
+It can hide the new binary.
 
 ## Usage
 
+Run it with no arguments:
+
 ```sh
-update-all [-h|--help]
+update-all
 ```
 
-| Env | Effect |
-| --- | --- |
-| `UPD_ALL_OS=1` | Include OS updates (needs sudo): macOS `softwareupdate` + `mas`, Linux `apt full-upgrade` + `do-release-upgrade` |
-| `UPD_ALL_RESTART_SERVICE=1` | Allow opencode service restart inside an opencode terminal |
-| `UPD_ALL_NO_SELF_UPDATE=1` | Skip automatic self-update |
-| `UPD_ALL_URL=<url>` | Override self-update release asset URL |
-| `UPD_ALL_SHA256_URL=<url>` | Override checksum URL (default: `${UPD_ALL_URL}.sha256`) |
+There are no flags and no configuration environment variables. If you pass
+an argument, the program prints `update-all takes no arguments` to standard
+error and exits with code 2.
 
-Before running tools, `update-all` checks the latest GitHub Release, verifies
-`update-all.sha256` with `sha256sum`/`shasum`, syntax-checks with `zsh -fn`,
-atomically replaces itself, and re-execs. Fetch, checksum, or validation
-failures warn and continue with the current copy.
+On a terminal, `update-all` shows a checklist. Sections that are not
+installed are listed as unavailable at the bottom. The keys are:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` or `k` / `j` | Move |
+| `space` | Select or clear the section |
+| `a` | Select all, or clear all if all are selected |
+| `enter` | Start the selected sections |
+| `q` or `ctrl+c` | Quit |
+
+During a run, `ctrl+c` cancels the current command and shows the summary.
+`pgup` and `pgdown` scroll the log. In the summary, `↑` / `↓` selects a
+failed section, `enter` shows or hides its log, and `q` quits. The exit code
+is 1 if any section failed. It is 0 if no section failed.
+
+When standard input or standard output is not a terminal, or `TERM` is empty
+or `dumb`, `update-all` runs in plain mode. Plain mode runs the available
+sections that are selected by default, in order, and prints progress as text.
+It never runs interactive sections.
+
+### Operating system updates and `sudo`
+
+Operating system sections are selected by default. They run last.
+
+On a terminal, if an operating system section needs `sudo`, `update-all`
+runs `sudo -v` first, with the terminal attached. If authentication fails,
+the run does not start.
+
+In plain mode, `update-all` checks `sudo` without a password prompt. If
+`sudo` needs a password, it skips the operating system section and prints a
+skip note. A `sudo` skip does not fail the run.
+
+On Linux, `release-upgrade` runs `do-release-upgrade`. It is interactive. It
+is not selected by default. Plain mode never runs it. Select it in the
+checklist if you want it.
+
+The `opencode-service` section is skipped automatically inside an opencode
+terminal.
 
 ## What it updates
 
-brew, oh-my-zsh, npm globals (+npm), bun globals (+bun), rustup, opencode
-(+plugins, +service restart), claude (+marketplace, +plugins), pi, copilot,
-crush providers, uv tools, gh extensions, pipx, cargo packages.
+Sections run one at a time, in this order. A section runs only if its tool
+is installed. All steps in a section run, even if an earlier step fails. A
+required step failure fails the section. Normal commands run with standard
+input closed, so they cannot wait for input.
 
-Non-interactive sections run with stdin closed and fail fast instead of hanging;
-missing tools are reported as skipped, not failures. `xcode-select --install`
-is omitted because it opens a GUI dialog.
+| Section | Commands |
+| --- | --- |
+| brew | `brew update`, `brew upgrade`, `brew cleanup` |
+| oh-my-zsh | The Oh My Zsh upgrade script, then `git pull --ff-only` in each custom plugin directory that is a git checkout |
+| npm | `npm install -g npm`, `npm update -g` |
+| pnpm | Update pnpm itself, then `pnpm update -g` |
+| bun | `bun upgrade` (warning only on failure), then `bun update -g` |
+| rustup | `rustup update` |
+| opencode | `opencode update`, `opencode plugin update` |
+| opencode-service | `opencode service restart` |
+| claude | `claude update`, `claude plugin marketplace update` (warning only on failure), then `claude plugin update -y` for each updatable plugin from `claude plugin list --json` |
+| pi | `pi update --all`, `pi update --models` |
+| copilot | `copilot update`, `copilot plugin marketplace update` (warning only on failure), `copilot plugin update --all` |
+| crush-providers | `crush update-providers`, `crush update-providers --source=hyper` |
+| codex | `codex update`, only if the `codex` binary is in `~/.local/bin` |
+| cursor-agent | `cursor-agent update` |
+| antigravity-cli | `agy update` |
+| hermes-agent | `hermes update` |
+| uv | `uv self update`, `uv tool upgrade --all` |
+| gh-extensions | `gh extension upgrade --all` |
+| pipx | `pipx upgrade-all` |
+| cloudflared | `cloudflared update` |
+| rclone | `rclone selfupdate` |
+| arduino | `arduino-cli update`, `arduino-cli upgrade --run-post-install` |
+| sdkman | `sdk update`, `sdk upgrade`, with `sdk selfupdate` first only if SDKMAN enables it in its config |
+| cargo-packages | `cargo install-update -a` |
+| go-tools | `gup update` |
+| apt (Linux) | `sudo apt update`, `sudo apt full-upgrade -y`, `sudo apt autoremove -y` |
+| release-upgrade (Linux) | Interactive `do-release-upgrade`, not selected by default |
+| softwareupdate (macOS) | `sudo softwareupdate -i -a` |
+| mas (macOS) | `mas upgrade` |
 
-Apple Silicon brew (`/opt/homebrew/bin`, with Intel `/usr/local/bin` fallback)
-is added to `PATH` when missing, so the script works from launchd/cron/ssh.
+Notes:
+
+- `cloudflared update` with exit code 11 is treated as success.
+- `claude plugin list --json` is parsed in Go. `jq` is not needed.
+- Failure to upgrade `bun` itself is a warning only. It does not fail the
+  bun section.
+- Failure to refresh a plugin marketplace is a warning only.
+- If `brew` is not on `PATH`, `update-all` adds known brew directories to
+  `PATH` if they exist. This helps runs from cron, launchd, and ssh.
 
 ## Releasing
 
-Tag `main` and push the tag; `.github/workflows/release.yml` runs the checks,
-generates `update-all.sha256`, and publishes the GitHub Release:
+Tag `main` with `vX.Y.Z` and push the tag. The first Go release is
+`v2.0.0`:
 
 ```sh
-git tag v1.0.0
-git push origin v1.0.0
+git tag v2.0.0
+git push origin v2.0.0
 ```
+
+`.github/workflows/release.yml` also accepts a manual run with a required
+`tag` input.
+
+The workflow verifies that the commit has the exact tag. It runs the Go
+tests, `go vet`, and the Node tests. It cross-compiles the four binaries
+with the tag as the program version. It publishes the four platform npm
+packages first, then the root package, with provenance. It creates a GitHub
+Release with the four binaries and `checksums.txt`.
+
+One-time setup:
+
+- The npm account must own the `mfenderov` scope.
+- Create an `NPM_TOKEN` repository secret with publish rights.
+- Optionally, configure an npm trusted publisher for `release.yml`.

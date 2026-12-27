@@ -6,56 +6,176 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v1.0.0). If omitted, uses the ref that triggered the workflow."
-        required: false
+        description: "Tag to release (e.g. v2.0.0)"
+        required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  meta:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Verify release tag
-        id: tag
+      - name: Resolve and verify tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref }}
         run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${REF_NAME#refs/tags/}"
+          fi
           EXACT_TAG="$(git describe --tags --exact-match 2>/dev/null || true)"
-          if [ -z "$EXACT_TAG" ]; then
-            echo "Error: HEAD ($(git rev-parse --short HEAD)) does not point to an exact git tag."
+          if [ "$EXACT_TAG" != "$TAG" ]; then
+            echo "Error: expected tag $TAG but HEAD ($(git rev-parse --short HEAD)) points to '${EXACT_TAG}'."
             exit 1
           fi
-          echo "name=$EXACT_TAG" >> "$GITHUB_OUTPUT"
-          echo "Releasing verified tag: $EXACT_TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Releasing verified tag: $TAG"
 
-      - name: Ensure zsh is installed
-        run: command -v zsh >/dev/null || (sudo apt-get update && sudo apt-get install -y zsh)
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
-      - name: Test
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+
+      - name: Go tests
+        run: go test ./...
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Node tests
+        run: node --test bin/update-all.test.js
+
+  build:
+    needs: meta
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
         run: |
-          zsh -n update-all
-          zsh tests/test-self-update.zsh
+          CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath \
+            -ldflags "-s -w -X main.version=${{ needs.meta.outputs.tag }}" \
+            -o "dist/update-all-$GOOS-$GOARCH" .
 
-      - name: Generate checksum
+      - uses: actions/upload-artifact@v7
+        with:
+          name: update-all-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/update-all-${{ matrix.goos }}-${{ matrix.goarch }}
+
+  release:
+    needs: [meta, test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: inbound
+
+      - name: Place binaries in npm packages and release assets
         run: |
-          sha256sum update-all > update-all.sha256
-          sha256sum -c update-all.sha256
+          mkdir -p npm/linux-x64/bin npm/linux-arm64/bin npm/darwin-x64/bin npm/darwin-arm64/bin release-assets
+          place() {
+            src="$(find "inbound/update-all-$1" -type f | head -n 1)"
+            if [ -z "$src" ]; then
+              echo "Error: no binary found for update-all-$1"
+              exit 1
+            fi
+            cp "$src" "$2"
+            chmod +x "$2"
+            cp "$src" "release-assets/update-all-$1"
+            chmod +x "release-assets/update-all-$1"
+          }
+          place linux-amd64 npm/linux-x64/bin/update-all
+          place linux-arm64 npm/linux-arm64/bin/update-all
+          place darwin-amd64 npm/darwin-x64/bin/update-all
+          place darwin-arm64 npm/darwin-arm64/bin/update-all
+          (cd release-assets && sha256sum update-all-linux-amd64 update-all-linux-arm64 update-all-darwin-amd64 update-all-darwin-arm64 > checksums.txt)
+          ls -l npm/*/bin/update-all release-assets/
 
-      - name: Publish GitHub Release
+      - name: Set package versions
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          npm pkg set "version=$VERSION" \
+            "optionalDependencies.@mfenderov/update-all-linux-x64=$VERSION" \
+            "optionalDependencies.@mfenderov/update-all-linux-arm64=$VERSION" \
+            "optionalDependencies.@mfenderov/update-all-darwin-x64=$VERSION" \
+            "optionalDependencies.@mfenderov/update-all-darwin-arm64=$VERSION"
+          for dir in npm/linux-x64 npm/linux-arm64 npm/darwin-x64 npm/darwin-arm64; do
+            npm --prefix "$dir" pkg set "version=$VERSION"
+          done
+          cat package.json
+          cat npm/*/package.json
+
+      - name: Publish npm packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in npm/linux-x64 npm/linux-arm64 npm/darwin-x64 npm/darwin-arm64; do
+            echo "Publishing $dir"
+            (cd "$dir" && npm publish --provenance --access public)
+          done
+          npm publish --provenance --access public
+
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${{ steps.tag.outputs.name }}" \
-            update-all \
-            update-all.sha256 \
-            --generate-notes \
-            --verify-tag
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: gh release create "$TAG" release-assets/* --generate-notes --verify-tag
