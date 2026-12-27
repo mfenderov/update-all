@@ -16,6 +16,7 @@ func allFor(goos string) []Section {
 	sections := coreSections()
 	sections = append(sections, agentSections()...)
 	sections = append(sections, toolSections()...)
+	sections = append(sections, osSections(goos)...)
 	return sections
 }
 
