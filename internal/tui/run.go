@@ -21,18 +21,46 @@ const (
 	maxLogLines = 2000
 	// eventsBufferSize bounds in-flight bridge messages.
 	eventsBufferSize = 256
+	// bridgeShutdownTimeout bounds how long Run waits for the bridge
+	// goroutine after cancelling the run context, so an external signal
+	// still exits promptly while the process-group kill lands.
+	bridgeShutdownTimeout = time.Second
 )
 
 // Run starts the Bubble Tea program and returns the model exit code.
+// Whatever way the program ends — including an external signal that
+// Bubble Tea turns into a quit or interrupt — the run context is
+// cancelled and the bridge goroutine is awaited briefly before
+// returning, so a still-running section's process group is killed
+// rather than orphaned.
 func Run(opts Options) (int, error) {
 	final, err := tea.NewProgram(NewModel(opts)).Run()
+	if m, ok := final.(Model); ok {
+		m.shutdownRun()
+		if err != nil {
+			return 1, err
+		}
+		return m.ExitCode(), nil
+	}
 	if err != nil {
 		return 1, err
 	}
-	if m, ok := final.(Model); ok {
-		return m.ExitCode(), nil
-	}
 	return 0, nil
+}
+
+// shutdownRun cancels the run context and waits briefly for the
+// current bridge goroutine to exit. It is a no-op in checklist phase.
+func (m Model) shutdownRun() {
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.bridgeDone == nil {
+		return
+	}
+	select {
+	case <-m.bridgeDone:
+	case <-time.After(bridgeShutdownTimeout):
+	}
 }
 
 // runSectionBridge runs one section and forwards its output lines and final
@@ -48,10 +76,16 @@ func runSectionBridge(ctx context.Context, index int, section updater.Section, e
 }
 
 // startSectionCmd launches the bridge goroutine for a section and returns the
-// first message it produces.
-func startSectionCmd(ctx context.Context, index int, section updater.Section, events chan runMsg) tea.Cmd {
+// first message it produces. bridgeDone (may be nil) is closed when the
+// bridge goroutine exits.
+func startSectionCmd(ctx context.Context, index int, section updater.Section, events chan runMsg, bridgeDone chan struct{}) tea.Cmd {
 	return func() tea.Msg {
-		go runSectionBridge(ctx, index, section, events)
+		go func() {
+			if bridgeDone != nil {
+				defer close(bridgeDone)
+			}
+			runSectionBridge(ctx, index, section, events)
+		}()
 		return readNext(events)
 	}
 }

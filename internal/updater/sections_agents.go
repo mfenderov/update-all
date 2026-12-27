@@ -8,9 +8,56 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sync"
 )
 
 var internalClaudePluginID = regexp.MustCompile(`(@inline|@skills-dir|@synced|@builtin)$`)
+
+// maxClaudePluginListBytes caps how much `claude plugin list --json`
+// output is captured in memory.
+const maxClaudePluginListBytes = 4 << 20
+
+// cappedBuffer stores at most limit bytes; writes past the limit are
+// discarded and recorded in overflow so the caller can skip the result.
+// The mutex guards buf and overflow against a copy goroutine still
+// writing after cmd.Run returns on the WaitDelay path.
+type cappedBuffer struct {
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := len(p)
+	room := b.limit - b.buf.Len()
+	if room <= 0 {
+		b.overflow = true
+		return n, nil
+	}
+	if len(p) > room {
+		p = p[:room]
+		b.overflow = true
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
+// bytes snapshots the stored bytes.
+func (b *cappedBuffer) bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+// didOverflow reports whether any write exceeded the limit.
+func (b *cappedBuffer) didOverflow() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.overflow
+}
 
 // agentSections returns the agent sections in canonical order.
 func agentSections() []Section {
@@ -78,16 +125,20 @@ func runClaudePluginUpdates(ctx context.Context, emit Emit) Result {
 
 func updatableClaudePluginIDs(ctx context.Context) []string {
 	cmd := newCommand(ctx, commandStep("claude", "plugin", "list", "--json"))
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &cappedBuffer{limit: maxClaudePluginListBytes}
+	cmd.Stdout = stdout
 	// Stderr stays nil, so os/exec discards it to the null device.
 	if err := cmd.Run(); err != nil {
+		return nil
+	}
+	if stdout.didOverflow() {
+		// Oversized output: treat as no plugin list (fail-open).
 		return nil
 	}
 	var plugins []struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &plugins); err != nil {
+	if err := json.Unmarshal(stdout.bytes(), &plugins); err != nil {
 		return nil
 	}
 	var ids []string

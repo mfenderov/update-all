@@ -258,6 +258,28 @@ func TestClaudeMalformedJSONIsNotFailure(t *testing.T) {
 	}
 }
 
+func TestClaudeOversizedPluginListSkipsPluginUpdates(t *testing.T) {
+	env := newStubEnv(t)
+	// Valid JSON followed by more than 4 MiB of spaces: an uncapped read
+	// would parse this and update keep@market; a capped read must skip
+	// plugin updates entirely (fail-open, not a section failure).
+	env.installStub(t, "claude", `if [ "$1 $2 $3" = "plugin list --json" ]; then
+	printf '%s' '[{"id":"keep@market"}]'
+	printf '%4194304s' ''
+fi`)
+	sec := sectionByID(t, allFor("linux"), "claude")
+
+	res := sec.Run(context.Background(), func(string) {})
+	if res != (Result{Status: StatusOK}) {
+		t.Fatalf("Run() = %+v, want OK (oversized plugin list is not a failure)", res)
+	}
+	assertLog(t, env.logPath,
+		"claude update",
+		"claude plugin marketplace update",
+		"claude plugin list --json",
+	)
+}
+
 func TestCodexAvailabilityAndRun(t *testing.T) {
 	t.Run("missing", func(t *testing.T) {
 		newStubEnv(t)

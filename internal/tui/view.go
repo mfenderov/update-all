@@ -162,6 +162,8 @@ func (m Model) checklistView() string {
 		lines = append(lines, errorStyle.Render(truncateShort(m.note, m.width)))
 	}
 	lines = append(lines, dimStyle.Render(m.checklistHints()))
+	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), len(m.available))
+	lines = append(lines, dimStyle.Render(truncateShort(count, m.width)))
 	if len(m.unavailable) > 0 {
 		footer := "unavailable: " + strings.Join(m.unavailable, ", ")
 		lines = append(lines, dimStyle.Render(truncateShort(footer, m.width)))

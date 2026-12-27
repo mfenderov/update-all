@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,9 @@ func assertNotContains(t *testing.T, out, unwanted string) {
 }
 
 func TestIntegrationPlainOrderAndVersion(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires the linux apt section; skipped on non-linux platforms (e.g. darwin)")
+	}
 	env := newIntegrationEnv(t)
 	env.installStub(t, "brew", "")
 	env.installStub(t, "npm", "")
@@ -192,6 +196,9 @@ func TestIntegrationFailureExitCode(t *testing.T) {
 }
 
 func TestIntegrationOSSkipsWithoutPasswordlessSudo(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires the linux apt section; skipped on non-linux platforms (e.g. darwin)")
+	}
 	env := newIntegrationEnv(t)
 	env.installStub(t, "brew", "")
 	env.installStub(t, "apt", "")

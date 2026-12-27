@@ -25,7 +25,7 @@ func main() {
 	defer stop()
 	sections := updater.All()
 	if isTerminalMode(os.Stdin, os.Stdout) {
-		code, err := tui.Run(tui.Options{Version: version, Sections: sections})
+		code, err := tui.Run(tui.Options{Version: version, Sections: sections, Context: ctx})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -367,6 +369,28 @@ func TestStatusString(t *testing.T) {
 		if got := tt.status.String(); got != tt.want {
 			t.Errorf("Status(%d).String() = %q, want %q", tt.status, got, tt.want)
 		}
+	}
+}
+
+func TestLineWriterConcurrentWriteAndFlush(t *testing.T) {
+	var emitted atomic.Int64
+	w := &lineWriter{emit: func(string) { emitted.Add(1) }}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 250; i++ {
+				_, _ = w.Write([]byte("partial"))
+				w.Flush()
+				_, _ = w.Write([]byte("line\n"))
+			}
+		}()
+	}
+	wg.Wait()
+	if emitted.Load() == 0 {
+		t.Fatal("emitted = 0, want completed lines to be emitted")
 	}
 }
 

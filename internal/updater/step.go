@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -171,7 +172,7 @@ func runStep(ctx context.Context, emit Emit, step Step) Result {
 	if ctx.Err() != nil {
 		return cancelled()
 	}
-	status := classify(exitCode(err), string(writer.output), step.OKCodes, step.OKPatterns)
+	status := classify(exitCode(err), writer.outputString(), step.OKCodes, step.OKPatterns)
 	if status == StatusFailed {
 		return Result{Status: StatusFailed, Note: errorNote(err)}
 	}
@@ -211,12 +212,18 @@ func errorNote(err error) string {
 }
 
 type lineWriter struct {
+	// mu guards line and output: on the WaitDelay expiry path a copy
+	// goroutine may still be inside Write after cmd.Run returns and
+	// Flush runs.
+	mu     sync.Mutex
 	emit   Emit
 	line   []byte
 	output []byte
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	n := len(p)
 	w.captureOutput(p)
 	for len(p) > 0 {
@@ -234,11 +241,20 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 }
 
 func (w *lineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if len(w.line) == 0 {
 		return
 	}
 	w.emit(sanitizeLine(string(w.line)))
 	w.line = w.line[:0]
+}
+
+// outputString snapshots the captured output under the same lock.
+func (w *lineWriter) outputString() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return string(w.output)
 }
 
 func (w *lineWriter) appendLine(p []byte) {

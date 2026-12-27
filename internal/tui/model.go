@@ -17,6 +17,10 @@ import (
 type Options struct {
 	Version  string
 	Sections []updater.Section
+	// Context is the parent of the run context: cancelling it cancels the
+	// running section. Nil => context.Background(). main passes its
+	// signal context here.
+	Context context.Context
 	// Exec hands a command to the terminal. Nil => tea.ExecProcess. Used for
 	// sudo -v and interactive sections; tests inject a recorder.
 	Exec func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
@@ -73,7 +77,11 @@ type Model struct {
 	quitting     bool
 	awaitingSudo bool
 
-	execFn func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+	execFn    func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+	parentCtx context.Context
+	// bridgeDone is closed by the current section's bridge goroutine when
+	// it exits; shutdownRun waits on it briefly after cancelling.
+	bridgeDone chan struct{}
 
 	selected            []updater.Section
 	results             []updater.Result
@@ -102,11 +110,12 @@ type Model struct {
 // NewModel builds the checklist model from opts.
 func NewModel(opts Options) Model {
 	m := Model{
-		version:  opts.Version,
-		width:    defaultWidth,
-		height:   defaultHeight,
-		spinner:  spinner.New(spinner.WithSpinner(spinner.Dot)),
-		progress: progress.New(progress.WithoutPercentage()),
+		version:   opts.Version,
+		width:     defaultWidth,
+		height:    defaultHeight,
+		parentCtx: opts.Context,
+		spinner:   spinner.New(spinner.WithSpinner(spinner.Dot)),
+		progress:  progress.New(progress.WithoutPercentage()),
 	}
 	if m.version == "" {
 		m.version = "dev"
@@ -118,11 +127,15 @@ func NewModel(opts Options) Model {
 		}
 	}
 	for _, sec := range opts.Sections {
-		if sectionAvailable(sec) {
+		if ok, reason := sectionAvailability(sec); ok {
 			m.available = append(m.available, sec)
 			m.checked = append(m.checked, updater.DefaultSelected(sec))
 		} else {
-			m.unavailable = append(m.unavailable, sectionLabel(sec))
+			label := sectionLabel(sec)
+			if reason != "" {
+				label = label + " (" + reason + ")"
+			}
+			m.unavailable = append(m.unavailable, label)
 		}
 	}
 	m.runViewport = newViewport(m.viewportWidth(), m.logHeight())
@@ -137,12 +150,19 @@ func newViewport(width, height int) viewport.Model {
 	return vp
 }
 
-func sectionAvailable(sec updater.Section) bool {
+func sectionAvailability(sec updater.Section) (bool, string) {
 	if sec.Available == nil {
-		return true
+		return true, ""
 	}
-	ok, _ := sec.Available()
-	return ok
+	return sec.Available()
+}
+
+// parentContext returns the context the run context derives from.
+func (m Model) parentContext() context.Context {
+	if m.parentCtx != nil {
+		return m.parentCtx
+	}
+	return context.Background()
 }
 
 func sectionLabel(sec updater.Section) string {
@@ -155,8 +175,12 @@ func sectionLabel(sec updater.Section) string {
 // Init starts no command; the checklist is static until the user acts.
 func (m Model) Init() tea.Cmd { return nil }
 
-// ExitCode is 1 when any finished section failed, otherwise 0.
+// ExitCode is 1 when the program ends mid-run or any finished section
+// failed, otherwise 0.
 func (m Model) ExitCode() int {
+	if m.phase == phaseRunning {
+		return 1
+	}
 	for i, result := range m.results {
 		if i < len(m.finished) && m.finished[i] && result.Status == updater.StatusFailed {
 			return 1
@@ -292,6 +316,17 @@ func (m *Model) toggleAll() {
 	m.note = ""
 }
 
+// selectedCount reports how many available sections are checked.
+func (m Model) selectedCount() int {
+	n := 0
+	for _, c := range m.checked {
+		if c {
+			n++
+		}
+	}
+	return n
+}
+
 // selectedSections snapshots the checked available sections in order.
 func (m Model) selectedSections() []updater.Section {
 	var out []updater.Section
@@ -352,7 +387,7 @@ func (m *Model) beginRun(selected []updater.Section) tea.Cmd {
 	m.followTail = true
 	m.awaitingInteractive = false
 	m.startedAt = time.Now()
-	m.runCtx, m.cancel = context.WithCancel(context.Background())
+	m.runCtx, m.cancel = context.WithCancel(m.parentContext())
 	return m.startCurrentSection()
 }
 
@@ -367,7 +402,8 @@ func (m *Model) startCurrentSection() tea.Cmd {
 		return m.startInteractive(sec)
 	}
 	m.events = make(chan runMsg, eventsBufferSize)
-	cmd := startSectionCmd(m.runCtx, m.current, sec, m.events)
+	m.bridgeDone = make(chan struct{})
+	cmd := startSectionCmd(m.runCtx, m.current, sec, m.events, m.bridgeDone)
 	return tea.Batch(cmd, m.spinner.Tick)
 }
 
@@ -539,6 +575,9 @@ func (m Model) updateSummaryKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveFailCursor(1)
 		return m, nil
 	case "enter":
+		if len(m.failedIndexes()) == 0 {
+			return quitModel(m)
+		}
 		m.toggleLogViewer()
 		return m, nil
 	case "pgup", "pgdown":

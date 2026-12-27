@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -227,6 +228,213 @@ func TestChecklistViewContainsKeysAndVersion(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Errorf("checklist view missing %q:\n%s", want, view)
 		}
+	}
+}
+
+func TestChecklistFooterShowsSelectedCountAndUnavailableReason(t *testing.T) {
+	codex := testAvailableSection("codex")
+	codex.Available = func() (bool, string) { return false, "package-manager install" }
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"),
+			testAvailableSection("npm"),
+			codex,
+			testUnavailableSection("missing-tool"),
+		},
+	})
+
+	view := viewText(m)
+	for _, want := range []string{"2/2 selected", "codex (package-manager install)", "missing-tool"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("checklist view missing %q:\n%s", want, view)
+		}
+	}
+	found := false
+	for _, entry := range m.unavailable {
+		if entry == "codex (package-manager install)" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("unavailable = %v, want entry %q with reason", m.unavailable, "codex (package-manager install)")
+	}
+
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if !strings.Contains(viewText(m), "1/2 selected") {
+		t.Errorf("view after unchecking brew missing %q:\n%s", "1/2 selected", viewText(m))
+	}
+}
+
+func TestExitCodeWhileRunningIsOne(t *testing.T) {
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("one"), testAvailableSection("two")},
+	})
+	if m.ExitCode() != 0 {
+		t.Fatalf("checklist ExitCode() = %d, want 0", m.ExitCode())
+	}
+	m = startRun(t, m)
+	if m.ExitCode() != 1 {
+		t.Errorf("running ExitCode() = %d, want 1 before any section finishes", m.ExitCode())
+	}
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	if m.ExitCode() != 1 {
+		t.Errorf("running ExitCode() after one ok = %d, want 1 while still running", m.ExitCode())
+	}
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{Status: updater.StatusOK}})
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+	if m.ExitCode() != 0 {
+		t.Errorf("summary ExitCode() = %d, want 0 after all-ok run", m.ExitCode())
+	}
+}
+
+// executeFirstBatchCmd runs the first sub-command of a batch cmd (the
+// section bridge, per Batch order in startCurrentSection) and returns a
+// channel that receives its result message.
+func executeFirstBatchCmd(t *testing.T, cmd tea.Cmd) chan tea.Msg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("start returned nil cmd, want section bridge cmd")
+	}
+	msg := cmd()
+	batch, ok := msg.(tea.BatchMsg)
+	if !ok || len(batch) == 0 || batch[0] == nil {
+		t.Fatalf("start cmd result = %T, want non-empty BatchMsg", msg)
+	}
+	resultCh := make(chan tea.Msg, 1)
+	go func() { resultCh <- batch[0]() }()
+	return resultCh
+}
+
+func TestOptionsContextCancelsRunningSection(t *testing.T) {
+	started := make(chan struct{})
+	blocking := testAvailableSection("blocker")
+	blocking.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		close(started)
+		<-ctx.Done()
+		return updater.Result{Status: updater.StatusFailed, Note: "cancelled"}
+	}
+	parent, cancelParent := context.WithCancel(context.Background())
+	m := NewModel(Options{
+		Version:  "test",
+		Context:  parent,
+		Sections: []updater.Section{blocking},
+	})
+
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseRunning {
+		t.Fatalf("phase = %v, want running; view:\n%s", m.phase, viewText(m))
+	}
+	if m.runCtx == nil || m.runCtx.Err() != nil {
+		t.Fatalf("runCtx before cancel = %v, want live context", m.runCtx)
+	}
+	resultCh := executeFirstBatchCmd(t, cmd)
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocking section did not start")
+	}
+	cancelParent()
+
+	select {
+	case msg := <-resultCh:
+		dm, ok := msg.(doneMsg)
+		if !ok {
+			t.Fatalf("bridge result = %T, want doneMsg", msg)
+		}
+		if dm.result.Status != updater.StatusFailed || dm.result.Note != "cancelled" {
+			t.Errorf("bridge result = %+v, want Failed/cancelled", dm.result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelling options context did not cancel the running section")
+	}
+	if m.runCtx.Err() == nil {
+		t.Error("runCtx still live after options context cancel, want derived cancellation")
+	}
+	select {
+	case <-m.bridgeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("bridgeDone not closed after bridge goroutine exited")
+	}
+}
+
+func TestShutdownRunCancelsRunningSection(t *testing.T) {
+	started := make(chan struct{})
+	blocking := testAvailableSection("blocker")
+	blocking.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		close(started)
+		<-ctx.Done()
+		return updater.Result{Status: updater.StatusFailed, Note: "cancelled"}
+	}
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{blocking},
+	})
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseRunning {
+		t.Fatalf("phase = %v, want running", m.phase)
+	}
+	resultCh := executeFirstBatchCmd(t, cmd)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocking section did not start")
+	}
+
+	// shutdownRun is what tui.Run calls when the program ends: it must
+	// cancel the run context (killing the section) and return once the
+	// bridge goroutine has exited.
+	done := make(chan struct{})
+	go func() {
+		m.shutdownRun()
+		close(done)
+	}()
+	select {
+	case msg := <-resultCh:
+		dm, ok := msg.(doneMsg)
+		if !ok {
+			t.Fatalf("bridge result = %T, want doneMsg", msg)
+		}
+		if dm.result.Status != updater.StatusFailed || dm.result.Note != "cancelled" {
+			t.Errorf("bridge result = %+v, want Failed/cancelled", dm.result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownRun did not cancel the running section")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdownRun did not return after bridge exited")
+	}
+	if m.runCtx.Err() == nil {
+		t.Error("runCtx still live after shutdownRun, want cancelled")
+	}
+}
+
+func TestSummaryEnterQuitsOnAllPass(t *testing.T) {
+	m := NewModel(Options{Version: "test", Sections: []updater.Section{testAvailableSection("good")}})
+	m = startRun(t, m)
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	if !m.quitting {
+		t.Error("quitting = false after enter on all-pass summary, want true")
+	}
+	if cmd == nil {
+		t.Fatal("enter on all-pass summary returned nil cmd, want tea.Quit")
+	}
+	if msg := cmd(); msg == nil {
+		t.Error("enter cmd returned nil msg, want QuitMsg")
+	}
+	if m.ExitCode() != 0 {
+		t.Errorf("ExitCode() = %d, want 0", m.ExitCode())
 	}
 }
 
