@@ -1,0 +1,17 @@
+{
+  "name": "@mfenderov/update-all",
+  "version": "0.0.0",
+  "description": "One TUI to update everything on macOS and Linux.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mfenderov/update-all.git"
+  },
+  "bin": { "update-all": "bin/update-all.js" },
+  "files": ["bin/update-all.js"],
+  "optionalDependencies": {
+    "@mfenderov/update-all-linux-x64": "0.0.0",
+    "@mfenderov/update-all-linux-arm64": "0.0.0",
+    "@mfenderov/update-all-darwin-x64": "0.0.0",
+    "@mfenderov/update-all-darwin-arm64": "0.0.0"
+  }
+}
