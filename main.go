@@ -1,0 +1,49 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/mfenderov/update-all/v2/internal/tui"
+	"github.com/mfenderov/update-all/v2/internal/updater"
+	"golang.org/x/term"
+)
+
+// version is injected at build time with -X main.version=<tag>.
+var version = "dev"
+
+func main() {
+	if len(os.Args) > 1 {
+		fmt.Fprint(os.Stderr, "update-all takes no arguments\n")
+		os.Exit(2)
+	}
+	updater.EnsureBrewOnPath()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	sections := updater.All()
+	if isTerminalMode(os.Stdin, os.Stdout) {
+		code, err := tui.Run(tui.Options{Version: version, Sections: sections})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(code)
+	}
+	os.Exit(runPlain(ctx, version, sections, os.Stdout))
+}
+
+// isTerminalMode reports whether both streams are terminals and TERM names a
+// usable terminal type.
+func isTerminalMode(stdin, stdout *os.File) bool {
+	if stdin == nil || stdout == nil {
+		return false
+	}
+	if !term.IsTerminal(int(stdin.Fd())) || !term.IsTerminal(int(stdout.Fd())) {
+		return false
+	}
+	termName := os.Getenv("TERM")
+	return termName != "" && termName != "dumb"
+}
