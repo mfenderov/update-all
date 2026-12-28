@@ -215,20 +215,83 @@ func TestChecklistDefaultsAndToggles(t *testing.T) {
 		t.Fatalf("cursor = %d, want 2 after k", m.cursor)
 	}
 
-	// 'a' checks all available rows (never unavailable), then unchecks all.
+	// 'a' clears all available rows when every available non-interactive row
+	// is already checked, then selects only non-interactive rows.
 	m, _ = sendKey(m, runeKey('a'))
 	for i, row := range m.rows {
-		if row.available && !row.checked {
-			t.Errorf("after a (check all): rows[%d] (%s) checked = false, want true", i, row.sec.ID)
-		}
-		if !row.available && row.checked {
-			t.Errorf("after a (check all): unavailable rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+		if row.checked {
+			t.Errorf("after first a (clear all): rows[%d] (%s) checked = true, want false", i, row.sec.ID)
 		}
 	}
 	m, _ = sendKey(m, runeKey('a'))
 	for i, row := range m.rows {
+		wantChecked := row.available && row.sec.Interactive == nil
+		if row.checked != wantChecked {
+			t.Errorf("after second a (select non-interactive): rows[%d] (%s) checked = %v, want %v",
+				i, row.sec.ID, row.checked, wantChecked)
+		}
+	}
+}
+
+func TestToggleAllInteractiveBehavior(t *testing.T) {
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"),
+			testInteractiveSection("release-upgrade", "do-release-upgrade"),
+			testAvailableSection("npm"),
+			testUnavailableSection("missing-tool"),
+		},
+	})
+	if m.rows[0].checked != true || m.rows[1].checked != false || m.rows[2].checked != true {
+		t.Fatalf("setup checked = %v/%v/%v, want true/false/true",
+			m.rows[0].checked, m.rows[1].checked, m.rows[2].checked)
+	}
+
+	// Space toggles the interactive row explicitly.
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 (interactive)", m.cursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if !m.rows[1].checked {
+		t.Fatal("space did not check interactive row")
+	}
+	if m.selectedCount() != 3 {
+		t.Fatalf("selectedCount = %d, want 3 after space", m.selectedCount())
+	}
+
+	// All non-interactive rows are checked, so 'a' clears every available row
+	// including the manually checked interactive row.
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
 		if row.checked {
-			t.Errorf("after a (uncheck all): rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+			t.Errorf("after a clear: rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+		}
+	}
+	if m.selectedCount() != 0 {
+		t.Fatalf("selectedCount = %d, want 0 after clearing a", m.selectedCount())
+	}
+
+	// Next 'a' selects non-interactive rows and leaves the interactive row
+	// unchecked.
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
+		wantChecked := row.available && row.sec.Interactive == nil
+		if row.checked != wantChecked {
+			t.Errorf("after a select: rows[%d] (%s) checked = %v, want %v",
+				i, row.sec.ID, row.checked, wantChecked)
+		}
+	}
+	if m.selectedCount() != 2 {
+		t.Fatalf("selectedCount = %d, want 2 after selecting non-interactive", m.selectedCount())
+	}
+
+	// From that state, 'a' clears all available rows again.
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
+		if row.checked {
+			t.Errorf("after second clear: rows[%d] (%s) checked = true, want false", i, row.sec.ID)
 		}
 	}
 }
@@ -379,39 +442,44 @@ func TestChecklistUnavailableRowsAreNavigable(t *testing.T) {
 		t.Errorf("count changed after space on unavailable row:\n%s", stripANSI(viewText(m)))
 	}
 
-	m, _ = sendKey(m, runeKey('a'))
-	for i, row := range m.rows {
-		if row.available && !row.checked {
-			t.Errorf("after a: rows[%d] (%s) checked = false, want true", i, row.sec.ID)
-		}
-		if !row.available && row.checked {
-			t.Errorf("after a: unavailable rows[%d] (%s) checked = true, want false", i, row.sec.ID)
-		}
-	}
-	if !strings.Contains(stripANSI(viewText(m)), "3/3 selected") {
-		t.Errorf("view missing count 3/3 selected:\n%s", stripANSI(viewText(m)))
-	}
-
+	// All non-interactive rows are checked, so 'a' clears all available rows.
 	m, _ = sendKey(m, runeKey('a'))
 	for i, row := range m.rows {
 		if row.checked {
-			t.Errorf("after a: rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+			t.Errorf("after first a: rows[%d] (%s) checked = true, want false", i, row.sec.ID)
 		}
 	}
 	if !strings.Contains(stripANSI(viewText(m)), "0/3 selected") {
 		t.Errorf("view missing count 0/3 selected:\n%s", stripANSI(viewText(m)))
 	}
 
-	// Enter starts only checked available sections, even from the unavailable row.
-	m, _ = sendKey(m, specialKey(tea.KeyUp))
-	if m.cursor != 2 {
-		t.Fatalf("cursor = %d, want 2 (npm)", m.cursor)
+	// Second 'a' selects only non-interactive rows; interactive stays untouched.
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
+		wantChecked := row.available && row.sec.Interactive == nil
+		if row.checked != wantChecked {
+			t.Errorf("after second a: rows[%d] (%s) checked = %v, want %v",
+				i, row.sec.ID, row.checked, wantChecked)
+		}
+	}
+	if !strings.Contains(stripANSI(viewText(m)), "2/3 selected") {
+		t.Errorf("view missing count 2/3 selected:\n%s", stripANSI(viewText(m)))
+	}
+
+	// Leave only npm checked, then enter from the unavailable row.
+	for i := 0; i < 3; i++ {
+		m, _ = sendKey(m, specialKey(tea.KeyUp))
+	}
+	if m.cursor != 0 {
+		t.Fatalf("cursor = %d, want 0 (brew)", m.cursor)
 	}
 	m, _ = sendKey(m, specialKey(tea.KeySpace))
-	if !m.rows[2].checked {
-		t.Fatal("setup: space did not check npm")
+	if m.rows[0].checked {
+		t.Fatal("setup: space did not uncheck brew")
 	}
-	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	for i := 0; i < 3; i++ {
+		m, _ = sendKey(m, specialKey(tea.KeyDown))
+	}
 	if m.cursor != 3 {
 		t.Fatalf("cursor = %d, want 3 (solo)", m.cursor)
 	}
@@ -479,7 +547,6 @@ func TestChecklistCustomMarkerAndHints(t *testing.T) {
 
 	// Back at default width, moving clears the note and toggles custom hints.
 	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 80, Height: 24})
-	m, _ = sendKey(m, runeKey('a'))
 	m, _ = sendKey(m, runeKey('a'))
 	m, _ = sendKey(m, specialKey(tea.KeyEnter))
 	if m.phase != phaseChecklist || m.note == "" {
@@ -830,6 +897,9 @@ func TestInteractiveSectionHandover(t *testing.T) {
 	if m.results[0].Status != updater.StatusOK {
 		t.Errorf("interactive result = %+v, want OK", m.results[0])
 	}
+	if m.results[0].Failure != nil {
+		t.Errorf("interactive success Failure = %+v, want nil", m.results[0].Failure)
+	}
 	if m.current != 1 {
 		t.Errorf("current = %d, want 1 (next section started)", m.current)
 	}
@@ -837,7 +907,7 @@ func TestInteractiveSectionHandover(t *testing.T) {
 		t.Error("advancing past interactive section returned nil cmd, want bridge cmd for next")
 	}
 
-	// Error: Failed with the error as note.
+	// Start error: Failed with Failure metadata and note fallback (nil exit code).
 	rec2 := &testExecRecorder{}
 	m2 := NewModel(Options{
 		Version:  "test",
@@ -850,18 +920,82 @@ func TestInteractiveSectionHandover(t *testing.T) {
 	if done2 == nil {
 		t.Fatal("no interactive done callback captured (error case)")
 	}
-	m2, _ = sendMsg(m2, done2(errors.New("exit status 3")))
+	m2, _ = sendMsg(m2, done2(errors.New("start failed")))
 	if m2.phase != phaseSummary {
 		t.Fatalf("phase = %v, want summary after sole interactive section fails", m2.phase)
 	}
-	if m2.results[0].Status != updater.StatusFailed {
-		t.Errorf("interactive error result = %+v, want Failed", m2.results[0])
+	res2 := m2.results[0]
+	if res2.Status != updater.StatusFailed {
+		t.Errorf("interactive error result = %+v, want Failed", res2)
 	}
-	if !strings.Contains(m2.results[0].Note, "exit status 3") {
-		t.Errorf("interactive error note = %q, want it to contain the error", m2.results[0].Note)
+	if res2.Note != "start failed" {
+		t.Errorf("interactive error note = %q, want start failed", res2.Note)
+	}
+	if res2.Failure == nil || res2.Failure.StepIndex != 0 ||
+		res2.Failure.Command != "do-release-upgrade" || res2.Failure.ExitCode != nil {
+		t.Errorf("interactive failure = %+v, want step 0 do-release-upgrade with nil exit code", res2.Failure)
+	}
+	plain := stripANSI(viewText(m2))
+	wantRow := `failed at step 1 "do-release-upgrade": start failed`
+	if !strings.Contains(plain, wantRow) {
+		t.Errorf("summary view missing %q:\n%s", wantRow, plain)
 	}
 	if m2.ExitCode() != 1 {
 		t.Errorf("ExitCode() = %d, want 1 after interactive failure", m2.ExitCode())
+	}
+}
+
+func TestInteractiveCommandDisplay(t *testing.T) {
+	withSteps := updater.Section{Steps: []string{"do-release-upgrade"}}
+	if got := interactiveCommandDisplay(withSteps, exec.Command("other", "arg")); got != "do-release-upgrade" {
+		t.Errorf("display with Steps = %q, want do-release-upgrade", got)
+	}
+	noSteps := updater.Section{}
+	if got := interactiveCommandDisplay(noSteps, exec.Command("tool", "update", "-g")); got != "tool update -g" {
+		t.Errorf("display with cmd args = %q, want %q", got, "tool update -g")
+	}
+	if got := interactiveCommandDisplay(noSteps, &exec.Cmd{Path: "/usr/bin/tool"}); got != "/usr/bin/tool" {
+		t.Errorf("display with cmd path = %q, want /usr/bin/tool", got)
+	}
+}
+
+func TestInteractiveExitErrorSummaryDetails(t *testing.T) {
+	err := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	if err == nil {
+		t.Fatal("setup: expected exit error")
+	}
+	sec := testInteractiveSection("release-upgrade", "do-release-upgrade")
+	sec.Steps = []string{"do-release-upgrade"}
+	rec := &testExecRecorder{}
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{sec},
+		Exec:     rec.exec,
+	})
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	m = startRun(t, m)
+	done := rec.lastDone()
+	if done == nil {
+		t.Fatal("no interactive done callback captured")
+	}
+	m, _ = sendMsg(m, done(err))
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+	res := m.results[0]
+	if res.Status != updater.StatusFailed || res.Failure == nil {
+		t.Fatalf("result = %+v, want Failed with Failure", res)
+	}
+	if res.Failure.StepIndex != 0 || res.Failure.Command != "do-release-upgrade" {
+		t.Fatalf("Failure = %+v, want step 0 do-release-upgrade", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+		t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
+	}
+	plain := stripANSI(viewText(m))
+	wantRow := `failed at step 1 "do-release-upgrade" (exit 1)`
+	if !strings.Contains(plain, wantRow) {
+		t.Errorf("summary view missing %q:\n%s", wantRow, plain)
 	}
 }
 

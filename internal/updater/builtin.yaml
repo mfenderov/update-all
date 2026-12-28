@@ -14,10 +14,8 @@ sections:
       - run: npm install -g npm
       - run: npm update -g
   - id: pnpm
+    special: pnpm
     require: pnpm
-    steps:
-      - run: pnpm self-update
-      - run: pnpm update -g
   - id: bun
     require: bun
     steps:

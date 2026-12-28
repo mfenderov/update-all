@@ -129,7 +129,7 @@ func TestBuiltinSpecialPlaceholdersResolve(t *testing.T) {
 	sections := allFor("linux")
 	specials := []string{
 		"oh-my-zsh", "opencode-service", "claude", "codex", "sdkman",
-		"cargo-packages",
+		"cargo-packages", "pnpm",
 	}
 	if len(specialSections) != len(specials) {
 		t.Fatalf("len(specialSections) = %d, want %d", len(specialSections), len(specials))
@@ -148,6 +148,13 @@ func TestBuiltinSpecialPlaceholdersResolve(t *testing.T) {
 		if sec.Sudo || sec.Editable || sec.EditBlock != "" {
 			t.Fatalf("%s metadata Sudo=%v Editable=%v EditBlock=%q, want false/false/empty",
 				id, sec.Sudo, sec.Editable, sec.EditBlock)
+		}
+		if id == "pnpm" {
+			wantSteps := []string{"pnpm self-update", "pnpm update -g"}
+			if sec.Require != "pnpm" || !slices.Equal(sec.Steps, wantSteps) {
+				t.Fatalf("pnpm Steps=%q Require=%q, want %q and pnpm", sec.Steps, sec.Require, wantSteps)
+			}
+			continue
 		}
 		if len(sec.Steps) != 0 || sec.Require != "" {
 			t.Fatalf("%s Steps=%q Require=%q, want empty", id, sec.Steps, sec.Require)

@@ -2,7 +2,9 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"os/exec"
+	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/progress"
@@ -65,8 +67,9 @@ type sudoDoneMsg struct {
 
 // interactiveDoneMsg is delivered when an interactive section finishes.
 type interactiveDoneMsg struct {
-	index int
-	err   error
+	index   int
+	command string
+	err     error
 }
 
 const (
@@ -372,18 +375,33 @@ func (m *Model) toggleAll() {
 	if m.availableCount() == 0 {
 		return
 	}
-	all := true
-	for _, row := range m.rows {
-		if row.available && !row.checked {
-			all = false
-		}
-	}
+	clearAll := allNonInteractiveSelected(m.rows)
 	for i := range m.rows {
-		if m.rows[i].available {
-			m.rows[i].checked = !all
-		}
+		toggleAllRow(&m.rows[i], clearAll)
 	}
 	m.clearNote()
+}
+
+func allNonInteractiveSelected(rows []checklistRow) bool {
+	for _, row := range rows {
+		if row.available && row.sec.Interactive == nil && !row.checked {
+			return false
+		}
+	}
+	return true
+}
+
+func toggleAllRow(row *checklistRow, clearAll bool) {
+	if !row.available {
+		return
+	}
+	if clearAll {
+		row.checked = false
+		return
+	}
+	if row.sec.Interactive == nil {
+		row.checked = true
+	}
 }
 
 func (m Model) availableCount() int {
@@ -491,9 +509,24 @@ func (m *Model) startCurrentSection() tea.Cmd {
 func (m *Model) startInteractive(sec updater.Section) tea.Cmd {
 	m.awaitingInteractive = true
 	index := m.current
-	return m.execFn(sec.Interactive(), func(err error) tea.Msg {
-		return interactiveDoneMsg{index: index, err: err}
+	cmd := sec.Interactive()
+	display := interactiveCommandDisplay(sec, cmd)
+	return m.execFn(cmd, func(err error) tea.Msg {
+		return interactiveDoneMsg{index: index, command: display, err: err}
 	})
+}
+
+func interactiveCommandDisplay(sec updater.Section, cmd *exec.Cmd) string {
+	if len(sec.Steps) > 0 {
+		return sec.Steps[0]
+	}
+	if cmd == nil {
+		return ""
+	}
+	if len(cmd.Args) > 0 {
+		return strings.Join(cmd.Args, " ")
+	}
+	return cmd.Path
 }
 
 func (m *Model) handleLine(msg lineMsg) tea.Cmd {
@@ -530,9 +563,30 @@ func (m *Model) handleInteractiveDone(msg interactiveDoneMsg) tea.Cmd {
 	m.awaitingInteractive = false
 	result := updater.Result{Status: updater.StatusOK}
 	if msg.err != nil {
-		result = updater.Result{Status: updater.StatusFailed, Note: msg.err.Error()}
+		result = interactiveFailure(msg.command, msg.err)
 	}
 	return m.advanceAfterResult(msg.index, result)
+}
+
+func interactiveFailure(command string, err error) updater.Result {
+	return updater.Result{
+		Status: updater.StatusFailed,
+		Note:   err.Error(),
+		Failure: &updater.Failure{
+			StepIndex: 0,
+			Command:   command,
+			ExitCode:  interactiveExitCode(err),
+		},
+	}
+}
+
+func interactiveExitCode(err error) *int {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return nil
+	}
+	code := exitErr.ExitCode()
+	return &code
 }
 
 func (m *Model) isFinished(index int) bool {

@@ -135,7 +135,6 @@ func specialSection(spec SectionSpec) Section {
 	sec.Platform = []string{"linux", "darwin"}
 	sec.Require = spec.Require
 	sec.Sudo = false
-	sec.Steps = nil
 	sec.Editable = false
 	sec.EditBlock = ""
 	return sec
@@ -148,6 +147,7 @@ var specialSections = map[string]func() Section{
 	"codex":            codexSection,
 	"sdkman":           sdkmanSection,
 	"cargo-packages":   cargoPackagesSection,
+	"pnpm":             pnpmSection,
 }
 
 // allFor returns every section in canonical order for goos.
