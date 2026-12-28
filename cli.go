@@ -347,6 +347,7 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "added %s\n", id)
 	}
 	if require != "" {
+		updater.EnsureBrewOnPath()
 		if _, err := exec.LookPath(require); err != nil {
 			fmt.Fprintf(stderr, "warning: command %q is not on PATH; section %q is unavailable. Re-add with --no-require or --require <command> to change it.\n", require, id)
 		}
@@ -492,7 +493,9 @@ Flags:
 
 --require and --no-require are mutually exclusive. Built-in ids cannot be added;
 edit built-ins in YAML (run update-all init).
-Success prints "added <id>" or "replaced <id>" to stdout.
+Success prints "added <id>" or "replaced <id>" to stdout. If the effective
+require command is not on PATH, a warning prints to stderr; the section stays
+unavailable and the exit code is still 0.
 Errors print to stderr and exit 2.
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
 Exit codes: 0 success; 2 usage, config, or write error.
@@ -525,7 +528,7 @@ Events:
   {"type":"section_start","id":"brew","label":"brew"}
   {"type":"line","id":"brew","line":"..."}
   {"type":"section_result","id":"brew","label":"brew","status":"ok","note":"","duration_ms":1234}
-  {"type":"summary","ok":true,"failed":[],"skipped":[]}
+  {"type":"summary","ok":true,"failed":[],"skipped":[],"ran":1,"cancelled":false,"duration_ms":1234,"version":"v2.2.0"}
 Errors with --json (one object on stderr):
   {"type":"error","code":"invalid_selection","message":"...","details":[{"id":"x","code":"unknown_section","message":"..."}]}
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml

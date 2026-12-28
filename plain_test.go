@@ -109,6 +109,17 @@ func assertNoAllPassed(t *testing.T, out string) {
 	}
 }
 
+// assertDurationResultLine checks a result line starting with prefix (which
+// ends in " (") finishes with a format.Duration value and ")".
+func assertDurationResultLine(t *testing.T, out, prefix string) {
+	t.Helper()
+	line := assertHasLinePrefix(t, out, prefix)
+	duration := strings.TrimSuffix(strings.TrimPrefix(line, prefix), ")")
+	if !durationPattern.MatchString(duration) {
+		t.Fatalf("result line = %q, want format.Duration value after %q", line, prefix)
+	}
+}
+
 func TestPlainVersionAndOK(t *testing.T) {
 	out, code := runPlainForTest(context.Background(), []updater.Section{
 		fakeSection("brew", true, updater.Result{Status: updater.StatusOK}, "brew updated"),
@@ -122,7 +133,7 @@ func TestPlainVersionAndOK(t *testing.T) {
 	}
 	assertContainsLine(t, out, "━━━ brew ━━━")
 	assertContainsLine(t, out, "brew updated")
-	assertContainsLine(t, out, "✓ brew ok (0ms)")
+	assertDurationResultLine(t, out, "✓ brew ok (")
 	assertCountsLine(t, out, "ok 1  current 0  skipped 0  failed 0  elapsed ")
 	assertContainsLine(t, out, "All sections passed ✓")
 }
@@ -233,7 +244,7 @@ func TestPlainSudoOKRunsOSSection(t *testing.T) {
 		t.Fatalf("sudo preflight calls = %d, want 1", *calls)
 	}
 	assertContainsLine(t, out, "━━━ apt ━━━")
-	assertContainsLine(t, out, "✓ apt ok (0ms)")
+	assertDurationResultLine(t, out, "✓ apt ok (")
 	assertCountsLine(t, out, "ok 1  current 0  skipped 0  failed 0  elapsed ")
 }
 
@@ -250,7 +261,7 @@ func TestPlainSudoSkipUsesSudoField(t *testing.T) {
 			t.Fatalf("sudo preflight calls = %d, want 0", *calls)
 		}
 		assertContainsLine(t, out, "━━━ apt ━━━")
-		assertContainsLine(t, out, "✓ apt ok (0ms)")
+		assertDurationResultLine(t, out, "✓ apt ok (")
 	})
 
 	t.Run("custom ID with Sudo is skipped", func(t *testing.T) {

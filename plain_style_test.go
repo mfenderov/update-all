@@ -91,8 +91,8 @@ func TestRunStyleHeaderAndChild(t *testing.T) {
 
 func TestRunStyleResultColors(t *testing.T) {
 	color := runStyle{tty: true, color: true}
-	okLine := color.result(updater.StatusOK, "✓ x ok (0ms)")
-	if okLine != "\x1b[32m✓\x1b[0m x ok (0ms)" {
+	okLine := color.result(updater.StatusOK, "✓ x ok (250ms)")
+	if okLine != "\x1b[32m✓\x1b[0m x ok (250ms)" {
 		t.Fatalf("ok result line = %q, want green glyph", okLine)
 	}
 	failLine := color.result(updater.StatusFailed, "✗ x failed: boom")
@@ -104,7 +104,7 @@ func TestRunStyleResultColors(t *testing.T) {
 	}
 
 	noColor := runStyle{tty: true}
-	if got := noColor.result(updater.StatusOK, "✓ x ok (0ms)"); got != "✓ x ok (0ms)" {
+	if got := noColor.result(updater.StatusOK, "✓ x ok (250ms)"); got != "✓ x ok (250ms)" {
 		t.Fatalf("NO_COLOR result line = %q, want unstyled line", got)
 	}
 }
@@ -123,7 +123,7 @@ func TestPlainTTYStyling(t *testing.T) {
 	stripped := stripANSI(out)
 	assertContainsLine(t, stripped, "━━━ [1/2] brew ━━━")
 	assertContainsLine(t, stripped, "  │ brew updated")
-	assertContainsLine(t, stripped, "✓ brew ok (0ms)")
+	assertDurationResultLine(t, stripped, "✓ brew ok (")
 	assertContainsLine(t, stripped, "━━━ [2/2] npm ━━━")
 	assertContainsLine(t, stripped, "✓ npm already current")
 	assertContainsLine(t, stripped, "All sections passed ✓")
@@ -150,7 +150,7 @@ func TestPlainTTYWithoutColor(t *testing.T) {
 	}
 	assertContainsLine(t, out, "━━━ [1/1] brew ━━━")
 	assertContainsLine(t, out, "  │ brew updated")
-	assertContainsLine(t, out, "✓ brew ok (0ms)")
+	assertDurationResultLine(t, out, "✓ brew ok (")
 }
 
 func TestPlainNonTTYNoStyling(t *testing.T) {

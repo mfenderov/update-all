@@ -1,6 +1,10 @@
 package updater
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestAugmentPath(t *testing.T) {
 	tests := []struct {
@@ -65,5 +69,32 @@ func TestAugmentPath(t *testing.T) {
 				t.Fatalf("augmentPath(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEnsureBrewOnPathPrependsExistingCandidate(t *testing.T) {
+	root := t.TempDir()
+	binDir := filepath.Join(root, "brew-bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	brewPath := filepath.Join(binDir, "brew")
+	if err := os.WriteFile(brewPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write brew stub: %v", err)
+	}
+	emptyDir := filepath.Join(root, "empty")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatalf("mkdir empty: %v", err)
+	}
+	origCandidates := brewCandidateFiles
+	brewCandidateFiles = []string{brewPath}
+	t.Cleanup(func() { brewCandidateFiles = origCandidates })
+	t.Setenv("PATH", emptyDir)
+
+	EnsureBrewOnPath()
+
+	want := binDir + string(os.PathListSeparator) + emptyDir
+	if got := os.Getenv("PATH"); got != want {
+		t.Fatalf("PATH after EnsureBrewOnPath = %q, want %q", got, want)
 	}
 }

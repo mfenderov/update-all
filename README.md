@@ -70,8 +70,23 @@ On a terminal, the checklist lists available sections first, then unavailable
 sections. Unavailable rows are dimmed, have no checkbox, and show
 `(unavailable)` with the reason when there is one, for example
 `(unavailable: missing command: my-tool)`. The cursor can move to unavailable
-rows. Custom sections show `(custom)`. Disabled sections are omitted from the
-checklist; use `update-all list --all` to see them.
+rows. Available rows show markers after the label: `(interactive)` for
+interactive sections (`(i)` on compact terminals), `(sudo)` for sections that
+need `sudo`, and `(custom)` for custom sections. Unavailable rows append the
+same markers after `(unavailable[: reason])`. Markers stay visible when a long
+label is truncated; on very narrow rows, an unavailable reason and the
+interactive marker may be dropped first. Disabled sections are omitted from
+the checklist; use `update-all list --all` to see them.
+
+Below the list, a preview line shows what the highlighted row does:
+`runs: <step1> · <step2> ...` for a section with steps,
+`interactive: <step>` for an interactive section, or `runs: Go-managed section`
+for a Go special section with no steps. The count line shows
+`<selected>/<available> selected`, adds `· <n> unavailable` when there are
+unavailable sections, and adds `· ↑<n> more` or `· ↓<n> more` when rows are
+hidden above or below the visible window. Notes show severity: info is plain,
+warnings are yellow, and errors are red. Hints at the bottom match the current
+phase and terminal width; narrow terminals keep the essential keys visible.
 
 The keys are:
 
@@ -110,10 +125,23 @@ The keys are:
 Unavailable custom rows can be edited when simple, or deleted. If a new
 section is unavailable, the checklist shows a note with the reason.
 
-During a run, `ctrl+c` cancels the current command and shows the summary.
-`pgup` and `pgdown` scroll the log. In the summary, `↑` / `↓` selects a failed
-section, `enter` shows or hides its log, and `q` quits. The exit code is 1 if
-any section failed or the run was cancelled. It is 0 if no section failed.
+During a run, `ctrl+c` cancels the current command and shows the summary. The
+log follows the tail. When the log pane is shown, `pgup` and `pgdown` scroll
+it. After scrolling up, the hints show `scrolled — pgdown to follow`, and
+scrolling back to the bottom resumes following.
+
+In the summary, the elapsed time is frozen when the run finishes. The verdict
+`all done — no failures` is green; failed rows are red and show the section
+note. `↑` / `↓` selects a failed section, `enter` shows or hides its log, and
+`q` quits. The summary log opens at the bottom of the output. When the log is
+open, moving the selection shows the newly selected section's log, reset to
+the bottom. On compact terminals, the open log replaces the failed list. The
+summary hints match the current state: `enter/q quit` when there are no
+failures, `↑/↓ select  enter show log  q quit` when failed rows are shown with
+the log closed, and
+`↑/↓ select  enter hide log  pgup/pgdn scroll  q quit` when the log is open.
+The exit code is 1 if any section failed or the run was cancelled. It is 0 if
+no section failed.
 
 ### Operating system updates and `sudo`
 
@@ -150,7 +178,15 @@ Bare `update-all` has no flags. Use a subcommand for CLI use:
 | `update-all remove <id>` | Remove a custom section |
 | `update-all init [--help]` | Write or update a full editable config with all built-in sections |
 | `update-all validate [--json]` | Validate the config file without running anything |
+| `update-all version \| --version \| -v` | Print the update-all version |
 | `update-all help [command]` | Show general help or help for one command |
+
+`update-all version`, `update-all --version`, and `update-all -v` print
+`update-all <version>` to stdout and exit 0. They work at the top level only.
+The version is the release tag injected at build time. Development builds fall
+back to the Go build info version when available, and otherwise print `dev`.
+The same version appears in the plain and TUI headers and in the JSON
+`version` fields.
 
 Flags can appear before or after positional arguments. Value flags accept
 `--flag value` and `--flag=value`. `--` ends flag parsing. `-h` and `--help`
@@ -180,20 +216,25 @@ Exit codes:
   steps, and flags in the built-in slot.
 - With `--all`: also lists disabled sections and sections for other platforms,
   including built-ins and custom sections whose `platform` excludes the
-  current OS. The JSON shape is unchanged (the 12 fields shown below; there is
+  current OS. The JSON shape is the same as below (13 section fields; there is
   no separate override field).
 - Status precedence: `disabled`, `other-platform`, then `available` or
   `unavailable` with a reason. `available` is false for disabled and
   other-platform rows.
-- Text format: `<id>\t<status>\t<source>` per line, with ` (<reason>)`
+- Piped text format: `<id>\t<status>\t<source>` per line, with ` (<reason>)`
   appended when the reason is non-empty. Status values are `available`,
   `unavailable`, `disabled`, and `other-platform`. Source values are
   `builtin` and `custom`.
+- Terminal text format: when stdout is a terminal and `TERM` is not `dumb`,
+  `list` prints an aligned table with `ID`, `STATUS`, and `SOURCE` columns,
+  followed by a blank line and a footer:
+  `<N> sections · <A> available · <U> unavailable · <D> disabled · <O> other-platform`.
 - JSON prints one object on stdout:
 
 ```json
 {
   "config": "/home/me/.config/update-all/config.yaml",
+  "version": "v2.2.0",
   "sections": [
     {
       "id": "brew",
@@ -203,6 +244,7 @@ Exit codes:
       "require": "brew",
       "steps": ["brew update", "brew upgrade", "brew cleanup"],
       "available": true,
+      "status": "available",
       "reason": "",
       "interactive": false,
       "default_selected": true,
@@ -213,6 +255,8 @@ Exit codes:
 }
 ```
 
+`version` is the effective update-all version. `status` is the same value as
+the text output (`available`, `unavailable`, `disabled`, or `other-platform`).
 `steps` is `[]` for built-in special (Go) sections. `require` is `""` when
 there is no requirement. The exit code is 0 even when sections are unavailable.
 
@@ -227,15 +271,16 @@ there is no requirement. The exit code is 0 even when sections are unavailable.
   and the exit code is 2. Error codes are `unknown_section`,
   `disabled_section`, `platform_mismatch`, `unavailable_section`, and
   `interactive_section`.
-- Text output is the same as plain mode. Progress, results, and the failure
-  summary go to stdout. Standard error is empty for exit 0 and exit 1 runs.
+- Text output is the same as plain mode (see Plain output below). Progress,
+  results, and the failure summary go to stdout. Standard error is empty for
+  exit 0 and exit 1 runs.
 - With `--json`, stdout gets NDJSON events, one per line:
 
 ```json
 {"type":"section_start","id":"brew","label":"brew"}
 {"type":"line","id":"brew","line":"..."}
 {"type":"section_result","id":"brew","label":"brew","status":"ok","note":"","duration_ms":1234}
-{"type":"summary","ok":true,"failed":[],"skipped":[]}
+{"type":"summary","ok":true,"failed":[],"skipped":[],"ran":2,"cancelled":false,"duration_ms":1234,"version":"v2.2.0"}
 ```
 
 `status` is `ok`, `current`, `skipped`, or `failed`. Command stdout and
@@ -243,13 +288,20 @@ stderr lines become `line` events. Best-effort warnings stay
 `warning: <name>: <note>` lines. `section_result` includes `failed_step`
 (`{"index":1,"command":"..."}`) when a required step fails, and `exit_code`
 only when that step process exited (start errors and cancellation omit it).
-`summary` is the last event. `failed` and `skipped` contain section IDs. `ok`
-is false when any section failed or the run was cancelled. A sudo skip is a
-`section_result` with status `skipped` and note `needs sudo (no terminal)`.
-- Cancellation: text mode keeps the plain output. In JSON mode, the
-  interrupted section gets status `failed` with note `cancelled`, not-started
-  sections get status `skipped` with note `cancelled`, `summary.ok` is false,
-  and the exit code is 1.
+`summary` is the last event. `failed` and `skipped` contain section IDs. `ran`
+is the number of sections that actually executed; it excludes sudo skips and
+not-started cancelled sections. `cancelled` is true when the run was
+cancelled. `duration_ms` is the total run time in milliseconds. `version` is
+the effective update-all version. `ok` is false when any section failed or the
+run was cancelled. A sudo skip is a `section_result` with status `skipped` and
+note `needs sudo (no terminal)`.
+- Cancellation: in text mode, the interrupted section gets status `failed`
+  with note `cancelled`, not-started sections print
+  `– <label> skipped: cancelled`, the footer prints `Cancelled.`, only the
+  interrupted section is listed under `Failed sections`, and the exit code is
+  1. In JSON mode, the interrupted section gets status `failed` with note
+  `cancelled`, not-started sections get status `skipped` with note
+  `cancelled`, `summary.ok` is false, and the exit code is 1.
 - With `--json`, a pre-run error (exit 2) leaves stdout empty and writes one
   object on stderr:
 
@@ -259,6 +311,45 @@ is false when any section failed or the run was cancelled. A sudo skip is a
 
 `details` is present for selection errors. `code` is `usage`, `config`, or
 `invalid_selection`.
+
+#### Plain output
+
+Bare `update-all` in plain mode and `update-all run` without `--json` use the
+same text format.
+
+- The first line is `update-all <version>`.
+- Styling depends on stdout. Styled output is used only when stdout is a
+  terminal, `TERM` is set and not `dumb`, and `NO_COLOR` is empty. Styled
+  output has bold `━━━ [i/n] <label> ━━━` section headers (index over chosen
+  sections), child output lines prefixed with `  │ `, a green `✓`, a red `✗`,
+  dim skipped lines, dim footer counts, and a green `All sections passed ✓`.
+  With `NO_COLOR` set, the TTY layout still includes `[i/n]` and the `  │ `
+  prefix but no ANSI styling. When output is piped or not a terminal, output
+  keeps the plain format: `━━━ <label> ━━━` headers, unprefixed child lines,
+  and no ANSI codes.
+- Section result lines are `✓ <label> ok (<duration>)`,
+  `✓ <label> already current`, `– <label> skipped[: <note>]`, or a failure
+  line. Durations format as `<ms>ms` below one second, `<s>s` with one decimal
+  below one minute, or `XmYYs`.
+- A failed section with step metadata prints
+  `✗ <label> failed at step <i/n> "<command>" (exit <code>)`. When the step did
+  not exit with a code, the note is appended:
+  `✗ <label> failed at step <i/n> "<command>": <note>`. Without step metadata
+  it prints `✗ <label> failed[: <note>]`.
+- A sudo skip prints `– <label> skipped: needs sudo (no terminal)` and does
+  not fail the run.
+- The footer counts line is
+  `ok N  current N  skipped N  failed N  elapsed <duration>`. `skipped`
+  includes sudo skips and not-started cancelled sections.
+  `Failed sections: <ids>` lists only sections with status failed, separated
+  by spaces. `Cancelled.` prints when the run was cancelled.
+- `All sections passed ✓` prints only when at least one section ran and none
+  failed or was cancelled. When no section ran and the run was not cancelled
+  (for example, only unavailable, interactive, or sudo-skipped sections were
+  chosen), it prints `No sections ran.` and exits 0.
+- A failing section sets exit code 1. A cancelled run sets exit code 1. A run
+  with no failed section and no cancellation exits 0, including when no
+  section ran.
 
 #### `add` and `remove`
 
@@ -281,6 +372,13 @@ stderr.
   built-ins in YAML or run `update-all init`.
 - Success prints `added <id>` or `replaced <id>` to stdout. Errors print to
   stderr and exit 2.
+- After a successful add or replace, if the effective requirement is non-empty
+  and not found on `PATH` (after the same brew `PATH` check as `list` and
+  `run`), a warning prints to stderr:
+  `warning: command "<require>" is not on PATH; section "<id>" is unavailable. Re-add with --no-require or --require <command> to change it.`
+  The stdout success line is unchanged and the exit code stays 0.
+  `--no-require`, `--require ""`, or a requirement found on `PATH` prints no
+  warning.
 
 `update-all remove <id>`
 
@@ -329,15 +427,20 @@ section, or merges missing built-ins into an existing config. It has no
 `update-all validate [--json]` loads and validates the config and built-ins
 without running anything.
 
-- Text success: `config ok: <path>` on stdout, exit 0.
-- JSON success: `{"ok":true,"config":"<path>"}` on stdout, exit 0.
+- Text success, file exists: `config ok: <path>` on stdout, exit 0.
+- Text success, missing file:
+  `config ok: <path> (no file; using built-in defaults)` on stdout, exit 0.
+- JSON success: `{"ok":true,"config":"<path>","exists":true}` on stdout,
+  exit 0. `exists` is false when the config file does not exist.
 - Failure: an error message on stderr (or one JSON error object with
   `--json`), exit 2.
 
 #### `help`
 
 `update-all help [command]`, `-h`, and `--help` print general help or help for
-one command to stdout and exit 0. An unknown command exits 2.
+one command to stdout and exit 0. The general help lists commands, examples,
+the config path, and exit codes. Per-command help includes flags and JSON
+shapes where relevant. An unknown command exits 2.
 
 ## Configuration
 
