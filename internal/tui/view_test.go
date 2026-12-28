@@ -471,6 +471,79 @@ func TestSummaryVerdictAndCountsStyles(t *testing.T) {
 	}
 }
 
+func TestSummaryFailedRowShowsFailureDetails(t *testing.T) {
+	exit := 2
+	negative := -1
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("bad"),
+			testAvailableSection("bad-two"),
+			testAvailableSection("bad-three"),
+			testAvailableSection("bad-four"),
+		},
+	})
+	m = startRun(t, m)
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{
+		Status:  updater.StatusFailed,
+		Note:    "exit status 2",
+		Failure: &updater.Failure{StepIndex: 1, Command: "brew upgrade", ExitCode: &exit},
+	}})
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{
+		Status:  updater.StatusFailed,
+		Note:    "start failed",
+		Failure: &updater.Failure{StepIndex: 0, Command: "tool update"},
+	}})
+	m, _ = sendMsg(m, doneMsg{index: 2, result: updater.Result{
+		Status: updater.StatusFailed,
+		Note:   "plain note",
+	}})
+	m, _ = sendMsg(m, doneMsg{index: 3, result: updater.Result{
+		Status:  updater.StatusFailed,
+		Failure: &updater.Failure{StepIndex: 0, Command: "sig cmd", ExitCode: &negative},
+	}})
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary; view:\n%s", m.phase, viewText(m))
+	}
+	plain := stripANSI(viewText(m))
+	for _, want := range []string{
+		`bad — failed at step 2 "brew upgrade" (exit 2)`,
+		`bad-two — failed at step 1 "tool update": start failed`,
+		`bad-three — plain note`,
+		`bad-four — failed at step 1 "sig cmd"`,
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("summary view missing failed row %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "bad — exit status 2") {
+		t.Errorf("failed row dropped Failure metadata and kept only Note:\n%s", plain)
+	}
+}
+
+func TestSummaryFailedRowTruncatesFailureDetail(t *testing.T) {
+	exit := 127
+	sec := testAvailableSection("long-failing-section-name")
+	m := NewModel(Options{Version: "test", Sections: []updater.Section{sec}})
+	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 48, Height: 24})
+	m = startRun(t, m)
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{
+		Status:  updater.StatusFailed,
+		Failure: &updater.Failure{StepIndex: 0, Command: "a-very-long-command-name-that-exceeds-width", ExitCode: &exit},
+	}})
+	row := rowLineWith(m, "✗")
+	if row == "" {
+		t.Fatalf("summary view missing failed row:\n%s", stripANSI(viewText(m)))
+	}
+	if !strings.Contains(row, "…") {
+		t.Errorf("long failed row not truncated: %q", row)
+	}
+	row = strings.TrimRight(row, " ")
+	if w := lipgloss.Width(row); w > 48 {
+		t.Errorf("failed row width = %d, want <= 48: %q", w, row)
+	}
+}
+
 func TestSummaryLogOpensAtTailAndCursorMove(t *testing.T) {
 	m := NewModel(Options{
 		Version: "test",

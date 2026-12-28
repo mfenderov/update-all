@@ -131,8 +131,9 @@ it. After scrolling up, the hints show `scrolled — pgdown to follow`, and
 scrolling back to the bottom resumes following.
 
 In the summary, the elapsed time is frozen when the run finishes. The verdict
-`all done — no failures` is green; failed rows are red and show the section
-note. `↑` / `↓` selects a failed section, `enter` shows or hides its log, and
+`all done — no failures` is green; failed rows are red and show the failing
+step, command, and exit code (falling back to the section note). `↑` / `↓`
+selects a failed section, `enter` shows or hides its log, and
 `q` quits. The summary log opens at the bottom of the output. When the log is
 open, moving the selection shows the newly selected section's log, reset to
 the bottom. On compact terminals, the open log replaces the failed list. The

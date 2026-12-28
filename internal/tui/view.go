@@ -596,14 +596,30 @@ func (m Model) failedRow(index int, selected bool) string {
 		marker = "> "
 	}
 	row := marker + "✗ " + sectionLabel(m.selected[index])
-	if note := m.results[index].Note; note != "" {
-		row += " — " + note
+	if detail := failureDetail(m.results[index]); detail != "" {
+		row += " — " + detail
 	}
 	row = failedStyle.Render(truncateShort(row, m.width))
 	if selected {
 		row = cursorStyle.Render(row)
 	}
 	return row
+}
+
+// failureDetail mirrors plainFailureLine's wording: the first failing step
+// and command (with exit code when known), falling back to the result note.
+func failureDetail(res updater.Result) string {
+	if res.Failure == nil {
+		return res.Note
+	}
+	detail := fmt.Sprintf("failed at step %d %q", res.Failure.StepIndex+1, res.Failure.Command)
+	if res.Failure.ExitCode != nil && *res.Failure.ExitCode >= 0 {
+		return fmt.Sprintf("%s (exit %d)", detail, *res.Failure.ExitCode)
+	}
+	if res.Note != "" {
+		return detail + ": " + res.Note
+	}
+	return detail
 }
 
 func (m Model) summaryLogPane(failed []int) string {
