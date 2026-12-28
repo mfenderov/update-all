@@ -262,6 +262,16 @@ func TestIntegrationHelpExit0(t *testing.T) {
 	}
 	assertContains(t, stdout, "Usage: update-all list")
 	assertContains(t, stdout, "--all")
+
+	for _, flag := range []string{"--help", "-h"} {
+		stdout, stderr, code = env.run(t, "run", flag)
+		if code != 0 || stderr != "" {
+			t.Fatalf("run %s: exit code = %d, stderr = %q", flag, code, stderr)
+		}
+		assertContains(t, stdout, "Usage: update-all run")
+		assertContains(t, stdout, "--json")
+		assertContains(t, stdout, `"type":"section_result"`)
+	}
 }
 
 func TestIntegrationUnknownCommandExit2(t *testing.T) {
@@ -495,6 +505,210 @@ func TestIntegrationAddRemoveRoundTrip(t *testing.T) {
 	}
 	assertContains(t, stderr, "built-in")
 	assertContains(t, stderr, "disabled in config")
+}
+
+func TestIntegrationRunJSONAndFlagsAfterPositional(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "brew", "")
+	env.installStub(t, "npm", "")
+
+	stdout, stderr, code := env.run(t, "run", "--json", "brew")
+	if code != 0 || stderr != "" {
+		t.Fatalf("run --json brew: code = %d, stderr = %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	events := parseRunEvents(t, stdout)
+	if events[0].Type != "section_start" || events[0].ID != "brew" || events[0].Label != "brew" {
+		t.Fatalf("first event = %+v, want section_start brew", events[0])
+	}
+	results := eventsByType(events, "section_result")
+	if len(results) != 1 || results[0].ID != "brew" || results[0].Status != "ok" {
+		t.Fatalf("section results = %+v, want brew ok", results)
+	}
+	summary := lastEvent(t, events, "summary")
+	if summary.OK == nil || !*summary.OK {
+		t.Fatalf("summary ok = %v, want true", summary.OK)
+	}
+	assertJSONStrings(t, summary, "failed", []string{})
+	assertJSONStrings(t, summary, "skipped", []string{})
+
+	stdout, stderr, code = env.run(t, "run", "brew", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("run brew --json: code = %d, stderr = %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	events = parseRunEvents(t, stdout)
+	if events[0].Type != "section_start" || events[0].ID != "brew" {
+		t.Fatalf("run brew --json first event = %+v, want section_start brew", events[0])
+	}
+	assertNotContains(t, stdout, "━━━")
+}
+
+func TestIntegrationRunSelectionErrors(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "brew", "")
+
+	stdout, stderr, code := env.run(t, "run", "--json", "nope")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json nope: code = %d, stdout = %q", code, stdout)
+	}
+	got := parseCLIErrorJSON(t, stderr)
+	if got.Code != "invalid_selection" || !strings.Contains(got.Message, "nope") {
+		t.Fatalf("error = %+v, want invalid_selection mentioning nope", got)
+	}
+	if len(got.Details) != 1 || got.Details[0].ID != "nope" || got.Details[0].Code != "unknown_section" || got.Details[0].Message == "" {
+		t.Fatalf("error details = %+v, want one unknown_section for nope", got.Details)
+	}
+
+	stdout, stderr, code = env.run(t, "run", "nope")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run nope: code = %d, stdout = %q", code, stdout)
+	}
+	if want := "update-all: invalid section selection: nope: unknown section \"nope\"\n"; stderr != want {
+		t.Fatalf("run nope stderr = %q, want %q", stderr, want)
+	}
+	if log := env.log(t); log != "" {
+		t.Fatalf("selection error must run nothing, stub log:\n%s", log)
+	}
+}
+
+func TestIntegrationRunSelectionErrorDetails(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "brew", "")
+	env.writeConfig(t, `version: 1
+disabled:
+  - mas
+sections:
+  - id: absent-tool
+    require: absent-cmd
+    steps:
+      - run: absent-cmd update
+`)
+
+	stdout, stderr, code := env.run(t, "run", "--json", "absent-tool")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json absent-tool: code = %d, stdout = %q", code, stdout)
+	}
+	got := parseCLIErrorJSON(t, stderr)
+	if got.Code != "invalid_selection" || len(got.Details) != 1 ||
+		got.Details[0].ID != "absent-tool" || got.Details[0].Code != "unavailable_section" ||
+		!strings.Contains(got.Details[0].Message, "missing command: absent-cmd") {
+		t.Fatalf("unavailable error = %+v", got)
+	}
+
+	stdout, stderr, code = env.run(t, "run", "--json", "mas")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json mas: code = %d, stdout = %q", code, stdout)
+	}
+	got = parseCLIErrorJSON(t, stderr)
+	if got.Code != "invalid_selection" || len(got.Details) != 1 ||
+		got.Details[0].ID != "mas" || got.Details[0].Code != "disabled_section" {
+		t.Fatalf("disabled error = %+v", got)
+	}
+
+	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
+		stdout, stderr, code = env.run(t, "run", "--json", otherID)
+		if code != 2 || stdout != "" {
+			t.Fatalf("run --json %s: code = %d, stdout = %q", otherID, code, stdout)
+		}
+		got = parseCLIErrorJSON(t, stderr)
+		if got.Code != "invalid_selection" || len(got.Details) != 1 ||
+			got.Details[0].ID != otherID || got.Details[0].Code != "platform_mismatch" ||
+			!strings.Contains(got.Details[0].Message, otherPlatformName(runtime.GOOS)) ||
+			!strings.Contains(got.Details[0].Message, runtime.GOOS) {
+			t.Fatalf("platform error for %s = %+v", otherID, got)
+		}
+	}
+
+	stdout, stderr, code = env.run(t, "run", "--json", "nope", "mas", "absent-tool", "brew")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json multiple errors: code = %d, stdout = %q", code, stdout)
+	}
+	got = parseCLIErrorJSON(t, stderr)
+	wantIDs := []string{"nope", "mas", "absent-tool"}
+	wantCodes := []string{"unknown_section", "disabled_section", "unavailable_section"}
+	if got.Code != "invalid_selection" || len(got.Details) != len(wantIDs) {
+		t.Fatalf("multiple errors = %+v, want %d details", got, len(wantIDs))
+	}
+	for i, detail := range got.Details {
+		if detail.ID != wantIDs[i] || detail.Code != wantCodes[i] || detail.Message == "" {
+			t.Fatalf("detail[%d] = %+v, want id=%q code=%q", i, detail, wantIDs[i], wantCodes[i])
+		}
+	}
+	if log := env.log(t); log != "" {
+		t.Fatalf("selection errors must run nothing, stub log:\n%s", log)
+	}
+}
+
+func TestIntegrationRunInteractiveSectionError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires the linux release-upgrade section; skipped on non-linux platforms (e.g. darwin)")
+	}
+	env := newIntegrationEnv(t)
+	env.installStub(t, "do-release-upgrade", "")
+
+	stdout, stderr, code := env.run(t, "run", "release-upgrade")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run release-upgrade: code = %d, stdout = %q", code, stdout)
+	}
+	assertContains(t, stderr, `section "release-upgrade" is interactive`)
+	assertContains(t, stderr, "TUI")
+
+	stdout, stderr, code = env.run(t, "run", "--json", "release-upgrade")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json release-upgrade: code = %d, stdout = %q", code, stdout)
+	}
+	got := parseCLIErrorJSON(t, stderr)
+	if got.Code != "invalid_selection" || len(got.Details) != 1 ||
+		got.Details[0].ID != "release-upgrade" || got.Details[0].Code != "interactive_section" {
+		t.Fatalf("interactive error = %+v", got)
+	}
+	if log := env.log(t); log != "" {
+		t.Fatalf("interactive section must not run, stub log:\n%s", log)
+	}
+}
+
+func TestIntegrationRunSudoSkipText(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires the linux apt section; skipped on non-linux platforms (e.g. darwin)")
+	}
+	env := newIntegrationEnv(t)
+	env.installStub(t, "apt", "")
+	env.installSudoStub(t, 1)
+
+	stdout, stderr, code := env.run(t, "run", "apt")
+	if code != 0 || stderr != "" {
+		t.Fatalf("run apt: code = %d, stderr = %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "update-all v9.9.9\n")
+	assertContains(t, stdout, "– apt skipped: needs sudo (no terminal)")
+	assertContains(t, stdout, "All sections passed ✓")
+	assertNotContains(t, stdout, "━━━ apt ━━━")
+	log := env.log(t)
+	assertContains(t, log, "sudo -n -v")
+	assertNotContains(t, log, "sudo apt")
+}
+
+func TestIntegrationRunBadConfigJSON(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "brew", "")
+	env.writeConfig(t, "version: 2\n")
+
+	stdout, stderr, code := env.run(t, "run", "--json", "brew")
+	if code != 2 || stdout != "" {
+		t.Fatalf("run --json bad config: code = %d, stdout = %q", code, stdout)
+	}
+	got := parseCLIErrorJSON(t, stderr)
+	if got.Code != "config" || !strings.Contains(got.Message, "version must be 1") || !strings.Contains(got.Message, env.configPath()) {
+		t.Fatalf("bad config error = %+v", got)
+	}
+
+	stdout, stderr, code = env.run(t, "run", "brew")
+	wantErr := fmt.Sprintf("update-all: config %s: version must be 1\n", env.configPath())
+	if code != 2 || stdout != "" || stderr != wantErr {
+		t.Fatalf("run text bad config: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantErr)
+	}
+	if log := env.log(t); log != "" {
+		t.Fatalf("bad config must run nothing, stub log:\n%s", log)
+	}
 }
 
 func TestIntegrationPlainOmitsInteractive(t *testing.T) {

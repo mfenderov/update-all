@@ -18,8 +18,14 @@ var sudoCheckNonInteractive = updater.SudoCheckNonInteractive
 // streams plain-text progress to out. It returns 0 when every section passed
 // (sudo skips do not fail the run) and 1 otherwise.
 func runPlain(ctx context.Context, version string, sections []updater.Section, out io.Writer) int {
+	return runPlainChosen(ctx, version, chosenSections(sections), out)
+}
+
+// runPlainChosen runs chosen sections sequentially and streams plain-text
+// progress to out. It returns 0 when every section passed (sudo skips do not
+// fail the run) and 1 otherwise.
+func runPlainChosen(ctx context.Context, version string, chosen []updater.Section, out io.Writer) int {
 	fmt.Fprintf(out, "update-all %s\n", version)
-	chosen := chosenSections(sections)
 	sudoSkipped := sudoSkippedSections(ctx, chosen)
 	var failed []string
 	for _, sec := range chosen {

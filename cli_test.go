@@ -667,11 +667,7 @@ func TestCLIHelp(t *testing.T) {
 		"help":     {"[command]"},
 	}
 	for cmd, wants := range commands {
-		variants := [][]string{{"help", cmd}}
-		if cmd != "run" {
-			// run --help is wired by Task 6 together with runRun.
-			variants = append(variants, []string{cmd, "--help"}, []string{cmd, "-h"})
-		}
+		variants := [][]string{{"help", cmd}, {cmd, "--help"}, {cmd, "-h"}}
 		for _, args := range variants {
 			out, errOut, code := runCLI(args...)
 			if code != 0 || errOut != "" {
