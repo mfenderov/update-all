@@ -640,6 +640,26 @@ sections:
 			substrings: []string{"built-in override"},
 		},
 		{
+			name: "builtin explicit empty platform list",
+			yaml: `version: 1
+sections:
+  - id: apt
+    platform: []
+`,
+			wantErr:    true,
+			substrings: []string{"platform must not be empty"},
+		},
+		{
+			name: "builtin explicit empty steps list",
+			yaml: `version: 1
+sections:
+  - id: apt
+    steps: []
+`,
+			wantErr:    true,
+			substrings: []string{"steps must not be empty"},
+		},
+		{
 			name: "builtin special reference valid",
 			yaml: `version: 1
 sections:
@@ -741,6 +761,28 @@ sections:
   - id: claude
     special: claude
     interactive: true
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with empty platform list",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    platform: []
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with empty steps list",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    steps: []
 `,
 			wantErr:    true,
 			substrings: []string{"special reference", "only"},

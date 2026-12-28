@@ -178,26 +178,32 @@ func validateBuiltinOverride(spec SectionSpec) error {
 	if isToggleOnly(spec) {
 		return nil
 	}
-	if hasDeclarativeBody(spec) {
+	if needsFieldValidation(spec) {
 		return validateSectionFields(spec)
 	}
 	return fmt.Errorf("section %q: built-in override needs steps, a matching special, or only enabled", spec.ID)
 }
 
 func isToggleOnly(spec SectionSpec) bool {
-	if hasDeclarativeBody(spec) || spec.Special != "" || spec.OS {
+	if needsFieldValidation(spec) || spec.Special != "" || spec.OS {
 		return false
 	}
 	return isZeroOverrideFields(spec)
 }
 
-func isZeroOverrideFields(spec SectionSpec) bool {
-	return spec.Label == "" && len(spec.Platform) == 0 &&
-		spec.Require == "" && !spec.Sudo
+// needsFieldValidation reports whether spec carries a declarative body or a
+// declared empty list that existing field validators must reject.
+func needsFieldValidation(spec SectionSpec) bool {
+	return spec.Steps != nil || spec.Interactive || isDeclaredEmptyPlatform(spec)
 }
 
-func hasDeclarativeBody(spec SectionSpec) bool {
-	return len(spec.Steps) > 0 || spec.Interactive
+func isDeclaredEmptyPlatform(spec SectionSpec) bool {
+	return spec.Platform != nil && len(spec.Platform) == 0
+}
+
+func isZeroOverrideFields(spec SectionSpec) bool {
+	return spec.Label == "" && spec.Platform == nil &&
+		spec.Require == "" && !spec.Sudo
 }
 
 func validateSpecialRef(spec SectionSpec) error {
@@ -214,10 +220,10 @@ func validateSpecialRef(spec SectionSpec) error {
 }
 
 func hasSpecialRefExtraFields(spec SectionSpec) bool {
-	if spec.Label != "" || len(spec.Platform) > 0 || spec.Require != "" {
+	if spec.Label != "" || spec.Platform != nil || spec.Require != "" {
 		return true
 	}
-	return spec.Sudo || spec.Interactive || len(spec.Steps) > 0 || spec.OS
+	return spec.Sudo || spec.Interactive || spec.Steps != nil || spec.OS
 }
 
 func validateSectionFields(spec SectionSpec) error {
