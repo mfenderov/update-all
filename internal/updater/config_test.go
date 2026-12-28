@@ -207,26 +207,27 @@ sections:
 			substrings: []string{"duplicate", "dup"},
 		},
 		{
-			name: "builtin collision mas",
+			name: "builtin full override mas",
 			yaml: `version: 1
 sections:
   - id: mas
     steps:
       - run: mas upgrade
 `,
-			wantErr:    true,
-			substrings: []string{"built-in", "mas"},
+			wantErr: false,
 		},
 		{
-			name: "builtin collision apt",
+			name: "builtin full override apt",
 			yaml: `version: 1
 sections:
   - id: apt
+    platform: [linux]
+    require: apt
+    sudo: true
     steps:
-      - run: apt update
+      - run: sudo apt update
 `,
-			wantErr:    true,
-			substrings: []string{"built-in", "apt"},
+			wantErr: false,
 		},
 		{
 			name:       "disabled unknown ID",
@@ -483,7 +484,299 @@ sections:
     special: oh-my-zsh
 `,
 			wantErr:    true,
-			substrings: []string{"special"},
+			substrings: []string{"special", "not allowed"},
+		},
+		{
+			name: "custom os true rejected",
+			yaml: `version: 1
+sections:
+  - id: my-tool
+    os: true
+    steps:
+      - run: my-tool update
+`,
+			wantErr:    true,
+			substrings: []string{"os", "not allowed"},
+		},
+		{
+			name: "builtin os true rejected",
+			yaml: `version: 1
+sections:
+  - id: mas
+    os: true
+    steps:
+      - run: mas upgrade
+`,
+			wantErr:    true,
+			substrings: []string{"os", "not allowed"},
+		},
+		{
+			name: "builtin toggle-only disabled",
+			yaml: `version: 1
+sections:
+  - id: mas
+    enabled: false
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin toggle-only enabled",
+			yaml: `version: 1
+sections:
+  - id: brew
+    enabled: true
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin full override with enabled",
+			yaml: `version: 1
+sections:
+  - id: brew
+    enabled: false
+    require: brew
+    steps:
+      - run: brew update
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin full override interactive",
+			yaml: `version: 1
+sections:
+  - id: release-upgrade
+    interactive: true
+    steps:
+      - run: do-release-upgrade
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin full override interactive multiple steps",
+			yaml: `version: 1
+sections:
+  - id: release-upgrade
+    interactive: true
+    steps:
+      - run: one
+      - run: two
+`,
+			wantErr:    true,
+			substrings: []string{"interactive", "one step"},
+		},
+		{
+			name: "builtin full override bad platform",
+			yaml: `version: 1
+sections:
+  - id: mas
+    platform: [windows]
+    steps:
+      - run: mas upgrade
+`,
+			wantErr:    true,
+			substrings: []string{"platform", "windows"},
+		},
+		{
+			name: "builtin full override require whitespace",
+			yaml: `version: 1
+sections:
+  - id: mas
+    require: "mas tool"
+    steps:
+      - run: mas upgrade
+`,
+			wantErr:    true,
+			substrings: []string{"require", "whitespace"},
+		},
+		{
+			name: "builtin full override empty run",
+			yaml: `version: 1
+sections:
+  - id: mas
+    steps:
+      - run: "  "
+`,
+			wantErr:    true,
+			substrings: []string{"run must not be empty"},
+		},
+		{
+			name: "builtin partial label only",
+			yaml: `version: 1
+sections:
+  - id: mas
+    label: Mac App Store
+`,
+			wantErr:    true,
+			substrings: []string{"built-in override", "steps"},
+		},
+		{
+			name: "builtin partial require only",
+			yaml: `version: 1
+sections:
+  - id: mas
+    require: mas
+`,
+			wantErr:    true,
+			substrings: []string{"built-in override", "steps"},
+		},
+		{
+			name: "builtin partial platform only",
+			yaml: `version: 1
+sections:
+  - id: apt
+    platform: [linux]
+`,
+			wantErr:    true,
+			substrings: []string{"built-in override"},
+		},
+		{
+			name: "builtin partial sudo only",
+			yaml: `version: 1
+sections:
+  - id: apt
+    sudo: true
+`,
+			wantErr:    true,
+			substrings: []string{"built-in override"},
+		},
+		{
+			name: "builtin special reference valid",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    enabled: true
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin special reference valid no enabled",
+			yaml: `version: 1
+sections:
+  - id: oh-my-zsh
+    special: oh-my-zsh
+`,
+			wantErr: false,
+		},
+		{
+			name: "builtin special reference mismatch",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: oh-my-zsh
+`,
+			wantErr:    true,
+			substrings: []string{"special", "oh-my-zsh", "must match id"},
+		},
+		{
+			name: "builtin special reference unknown",
+			yaml: `version: 1
+sections:
+  - id: brew
+    special: brew
+`,
+			wantErr:    true,
+			substrings: []string{"unknown special", "brew"},
+		},
+		{
+			name: "builtin special reference with steps",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    steps:
+      - run: claude update
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with require",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    require: claude
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with label",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    label: Claude
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with platform",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    platform: [linux]
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with sudo",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    sudo: true
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "builtin special reference with interactive",
+			yaml: `version: 1
+sections:
+  - id: claude
+    special: claude
+    interactive: true
+`,
+			wantErr:    true,
+			substrings: []string{"special reference", "only"},
+		},
+		{
+			name: "duplicate builtin ids",
+			yaml: `version: 1
+sections:
+  - id: mas
+    enabled: false
+  - id: mas
+    enabled: true
+`,
+			wantErr:    true,
+			substrings: []string{"duplicate", "mas"},
+		},
+		{
+			name: "custom enabled false with steps",
+			yaml: `version: 1
+sections:
+  - id: my-tool
+    enabled: false
+    steps:
+      - run: my-tool update
+`,
+			wantErr: false,
+		},
+		{
+			name: "disabled with override enabled true",
+			yaml: `version: 1
+disabled: [mas]
+sections:
+  - id: mas
+    enabled: true
+`,
+			wantErr: false,
 		},
 		{
 			name: "full valid document",
@@ -544,6 +837,76 @@ sections:
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("error = %q, want substring %q", err, want)
 				}
+			}
+		})
+	}
+}
+
+func TestSectionEnabledDecoding(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantNil bool
+		want    bool
+	}{
+		{
+			name: "omitted is nil",
+			yaml: `version: 1
+sections:
+  - id: mas
+`,
+			wantNil: true,
+		},
+		{
+			name: "explicit true",
+			yaml: `version: 1
+sections:
+  - id: brew
+    enabled: true
+`,
+			want: true,
+		},
+		{
+			name: "explicit false",
+			yaml: `version: 1
+sections:
+  - id: mas
+    enabled: false
+`,
+			want: false,
+		},
+		{
+			name: "custom explicit false",
+			yaml: `version: 1
+sections:
+  - id: my-tool
+    enabled: false
+    steps:
+      - run: my-tool update
+`,
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeConfigFile(t, tt.yaml)
+			doc, err := loadUserDoc(path)
+			if err != nil {
+				t.Fatalf("loadUserDoc() error = %v", err)
+			}
+			if len(doc.Sections) != 1 {
+				t.Fatalf("sections = %d, want 1", len(doc.Sections))
+			}
+			got := doc.Sections[0].Enabled
+			if tt.wantNil {
+				if got != nil {
+					t.Fatalf("Enabled = %v, want nil", *got)
+				}
+				return
+			}
+			if got == nil || *got != tt.want {
+				t.Fatalf("Enabled = %v, want %v", got, tt.want)
 			}
 		})
 	}

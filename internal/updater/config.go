@@ -141,16 +141,19 @@ func validateDisabled(disabled []string, builtins, customIDs map[string]struct{}
 }
 
 func validateSectionSpec(spec SectionSpec, index int, seen, builtins map[string]struct{}) error {
-	if err := validateSectionID(spec.ID, index, seen, builtins); err != nil {
+	if err := validateSectionID(spec.ID, index, seen); err != nil {
 		return err
 	}
-	if spec.Special != "" {
-		return fmt.Errorf("section %q: special is not allowed in user config", spec.ID)
+	if spec.OS {
+		return fmt.Errorf("section %q: os is not allowed in user config", spec.ID)
 	}
-	return validateSectionFields(spec)
+	if _, builtin := builtins[spec.ID]; builtin {
+		return validateBuiltinOverride(spec)
+	}
+	return validateCustomSpec(spec)
 }
 
-func validateSectionID(id string, index int, seen, builtins map[string]struct{}) error {
+func validateSectionID(id string, index int, seen map[string]struct{}) error {
 	if !sectionIDPattern.MatchString(id) {
 		return fmt.Errorf("section %d: id %q must match %s", index+1, id, sectionIDPattern)
 	}
@@ -158,10 +161,63 @@ func validateSectionID(id string, index int, seen, builtins map[string]struct{})
 		return fmt.Errorf("duplicate section id %q", id)
 	}
 	seen[id] = struct{}{}
-	if _, builtin := builtins[id]; builtin {
-		return fmt.Errorf("section id %q is a built-in", id)
+	return nil
+}
+
+func validateCustomSpec(spec SectionSpec) error {
+	if spec.Special != "" {
+		return fmt.Errorf("section %q: special is not allowed in user config", spec.ID)
+	}
+	return validateSectionFields(spec)
+}
+
+func validateBuiltinOverride(spec SectionSpec) error {
+	if spec.Special != "" {
+		return validateSpecialRef(spec)
+	}
+	if isToggleOnly(spec) {
+		return nil
+	}
+	if hasDeclarativeBody(spec) {
+		return validateSectionFields(spec)
+	}
+	return fmt.Errorf("section %q: built-in override needs steps, a matching special, or only enabled", spec.ID)
+}
+
+func isToggleOnly(spec SectionSpec) bool {
+	if hasDeclarativeBody(spec) || spec.Special != "" || spec.OS {
+		return false
+	}
+	return isZeroOverrideFields(spec)
+}
+
+func isZeroOverrideFields(spec SectionSpec) bool {
+	return spec.Label == "" && len(spec.Platform) == 0 &&
+		spec.Require == "" && !spec.Sudo
+}
+
+func hasDeclarativeBody(spec SectionSpec) bool {
+	return len(spec.Steps) > 0 || spec.Interactive
+}
+
+func validateSpecialRef(spec SectionSpec) error {
+	if spec.Special != spec.ID {
+		return fmt.Errorf("section %q: special %q must match id", spec.ID, spec.Special)
+	}
+	if _, known := specialSections[spec.Special]; !known {
+		return fmt.Errorf("section %q: unknown special %q", spec.ID, spec.Special)
+	}
+	if hasSpecialRefExtraFields(spec) {
+		return fmt.Errorf("section %q: special reference allows only id, special, and enabled", spec.ID)
 	}
 	return nil
+}
+
+func hasSpecialRefExtraFields(spec SectionSpec) bool {
+	if spec.Label != "" || len(spec.Platform) > 0 || spec.Require != "" {
+		return true
+	}
+	return spec.Sudo || spec.Interactive || len(spec.Steps) > 0 || spec.OS
 }
 
 func validateSectionFields(spec SectionSpec) error {

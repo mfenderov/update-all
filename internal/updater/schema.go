@@ -18,6 +18,7 @@ type ConfigDoc struct {
 // SectionSpec describes one section in YAML.
 type SectionSpec struct {
 	ID          string     `yaml:"id"`
+	Enabled     *bool      `yaml:"enabled,omitempty"`
 	Label       string     `yaml:"label,omitempty"`
 	Platform    []string   `yaml:"platform,omitempty"`
 	Require     string     `yaml:"require,omitempty"`
