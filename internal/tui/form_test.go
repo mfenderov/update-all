@@ -383,7 +383,7 @@ func TestTUIEditSimpleCustomPreservesRequireAndPlatform(t *testing.T) {
 	}
 }
 
-func TestTUIEditFormDefaultsForEmptyRequireAndPlatform(t *testing.T) {
+func TestTUIEditFormShowsEmptyRequireAndDefaultPlatform(t *testing.T) {
 	sec := formCustom("my-tool", "My Tool", "my-tool update")
 	sec.Require = ""
 	sec.Platform = nil
@@ -392,8 +392,11 @@ func TestTUIEditFormDefaultsForEmptyRequireAndPlatform(t *testing.T) {
 	m, _ = sendKey(m, runeKey('e'))
 	requireFormPhase(t, m)
 	view := stripANSI(viewText(m))
-	if !strings.Contains(view, "require: my-tool") {
-		t.Errorf("edit view missing default require from ID:\n%s", view)
+	if !strings.Contains(view, "require: (none)") {
+		t.Errorf("edit view should show (none) for empty require:\n%s", view)
+	}
+	if strings.Contains(view, "require: my-tool") {
+		t.Errorf("edit view must not fabricate require from ID:\n%s", view)
 	}
 	if !strings.Contains(view, "platform: linux, darwin") {
 		t.Errorf("edit view missing default platform:\n%s", view)

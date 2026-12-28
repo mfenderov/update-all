@@ -61,7 +61,7 @@ func newForm(editing bool, sec updater.Section, screenWidth int) *formState {
 	}
 	if editing {
 		f.id = sec.ID
-		f.require = formRequire(sec)
+		f.require = sec.Require
 		f.inputs[formFieldID].SetValue(sec.ID)
 		f.inputs[formFieldLabel].SetValue(sec.Label)
 		f.inputs[formFieldCommand].SetValue(formCommand(sec))
@@ -75,13 +75,6 @@ func newForm(editing bool, sec updater.Section, screenWidth int) *formState {
 	}
 	f.inputs[f.focus].Focus()
 	return f
-}
-
-func formRequire(sec updater.Section) string {
-	if sec.Require != "" {
-		return sec.Require
-	}
-	return sec.ID
 }
 
 func formPlatform(sec updater.Section) string {
@@ -145,6 +138,9 @@ func (f *formState) values() (id, label, command string) {
 // displayRequire returns the read-only require line value.
 func (f *formState) displayRequire() string {
 	if f.editing {
+		if f.require == "" {
+			return "(none)"
+		}
 		return f.require
 	}
 	id, _, _ := f.values()
