@@ -198,7 +198,7 @@ func TestTUIAddValidationErrorsStayInForm(t *testing.T) {
 	}{
 		{"bad id", "Bad_ID", "id must match ^[a-z0-9][a-z0-9._-]*$"},
 		{"duplicate", "existing", "id already exists — cancel and press e to edit"},
-		{"builtin", "brew", "id is a built-in — built-ins cannot be edited"},
+		{"builtin", "brew", "id is a built-in — edit built-ins in YAML (run update-all init)"},
 		{"empty command", "new-tool", "command is required"},
 	}
 	for _, tc := range cases {

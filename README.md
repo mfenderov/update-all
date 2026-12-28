@@ -90,7 +90,8 @@ The keys are:
 
 - `n` opens the add form. The fields are ID, Label (optional), and Command.
   The new section uses `require: <id>` and both platforms. The form shows
-  these two values as read-only.
+  these two values as read-only. Built-in IDs are rejected; the error points
+  to YAML and `update-all init`.
 - `e` edits a custom section only when it is simple: one step, one single-line
   command, and no `env`, `ok_codes`, `ok_patterns`, `best_effort`, `sudo`, or
   `interactive`. For other custom sections, a note points to the YAML file,
@@ -368,7 +369,7 @@ sections:
     steps:
       - run: brew update
       - run: brew upgrade
-      - run: brew cleanup --prune=7
+      - run: brew cleanup
   - id: claude
     special: claude
     enabled: true

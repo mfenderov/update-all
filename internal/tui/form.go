@@ -241,7 +241,7 @@ func (m Model) formValidationError(f *formState, id, command string) string {
 			return "id must match ^[a-z0-9][a-z0-9._-]*$"
 		}
 		if updater.IsBuiltinID(id) {
-			return "id is a built-in — built-ins cannot be edited"
+			return "id is a built-in — edit built-ins in YAML (run update-all init)"
 		}
 		if m.hasCustomRow(id) {
 			return "id already exists — cancel and press e to edit"
