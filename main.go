@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/mfenderov/update-all/v2/internal/tui"
@@ -14,6 +15,24 @@ import (
 
 // version is injected at build time with -X main.version=<tag>.
 var version = "dev"
+
+// effectiveVersion returns v when it names a real build version; otherwise it
+// falls back to the Go build info main module version, then "dev".
+func effectiveVersion(v string) string {
+	if v != "" && v != "dev" {
+		return v
+	}
+	info, ok := debug.ReadBuildInfo()
+	if ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
+
+// currentVersion returns the effective version to show in headers and metadata.
+func currentVersion() string {
+	return effectiveVersion(version)
+}
 
 func main() {
 	if len(os.Args) > 1 {
@@ -39,14 +58,14 @@ func runBare() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if isTerminalMode(os.Stdin, os.Stdout) {
-		code, err := tui.Run(tui.Options{Version: version, Sections: sections, Context: ctx, Store: store})
+		code, err := tui.Run(tui.Options{Version: currentVersion(), Sections: sections, Context: ctx, Store: store})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
 		return code
 	}
-	return runPlain(ctx, version, sections, os.Stdout)
+	return runPlain(ctx, currentVersion(), sections, os.Stdout)
 }
 
 // isTerminalMode reports whether both streams are terminals and TERM names a

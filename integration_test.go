@@ -247,9 +247,10 @@ func TestIntegrationHelpExit0(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want empty", stderr)
 	}
-	for _, want := range []string{"list", "run", "add", "remove", "init", "validate", "help", "Exit codes", "XDG_CONFIG_HOME", `"type":"section_start"`} {
+	for _, want := range []string{"list", "run", "add", "remove", "init", "validate", "version", "help", "Exit codes", "XDG_CONFIG_HOME", "Examples:", "update-all --version"} {
 		assertContains(t, stdout, want)
 	}
+	assertNotContains(t, stdout, `"type":"section_start"`)
 
 	stdout, stderr, code = env.run(t, "help")
 	if code != 0 || stderr != "" {
@@ -263,6 +264,15 @@ func TestIntegrationHelpExit0(t *testing.T) {
 	}
 	assertContains(t, stdout, "Usage: update-all list")
 	assertContains(t, stdout, "--all")
+	assertContains(t, stdout, `"status"`)
+	assertContains(t, stdout, `"version"`)
+
+	stdout, stderr, code = env.run(t, "validate", "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("validate --help: exit code = %d, stderr = %q", code, stderr)
+	}
+	assertContains(t, stdout, "Usage: update-all validate")
+	assertContains(t, stdout, `"exists"`)
 
 	for _, flag := range []string{"--help", "-h"} {
 		stdout, stderr, code = env.run(t, "run", flag)
@@ -375,14 +385,17 @@ sections:
 	if list.Config != env.configPath() {
 		t.Fatalf("config = %q, want %q", list.Config, env.configPath())
 	}
+	if list.Version != "v9.9.9" {
+		t.Fatalf("version = %q, want v9.9.9", list.Version)
+	}
 	mine := sectionByID(t, list, "my-tool")
 	if mine.Label != "My Tool" || mine.Source != "custom" || mine.Require != "mytool" ||
-		!mine.Available || mine.Reason != "" || !mine.DefaultSelected || mine.Disabled ||
+		!mine.Available || mine.Status != "available" || mine.Reason != "" || !mine.DefaultSelected || mine.Disabled ||
 		len(mine.Steps) != 2 || mine.Steps[0] != "mytool update" || mine.Steps[1] != "mytool extra" {
 		t.Fatalf("my-tool JSON = %+v", mine)
 	}
 	absent := sectionByID(t, list, "absent-tool")
-	if absent.Available || absent.Reason != "missing command: absent-cmd" {
+	if absent.Available || absent.Status != "unavailable" || absent.Reason != "missing command: absent-cmd" {
 		t.Fatalf("absent-tool JSON = %+v", absent)
 	}
 	assertNoSection(t, list, "mas")
@@ -398,6 +411,8 @@ sections:
 	assertContains(t, stdout, "my-tool\tavailable\tcustom\n")
 	assertContains(t, stdout, "absent-tool\tunavailable\tcustom (missing command: absent-cmd)\n")
 	assertNotContains(t, stdout, "mas\t")
+	assertNotContains(t, stdout, "STATUS")
+	assertNotContains(t, stdout, "sections ·")
 
 	stdout, stderr, code = env.run(t, "list", "--all", "--json")
 	if code != 0 || stderr != "" {
@@ -405,13 +420,13 @@ sections:
 	}
 	all := parseListJSON(t, stdout)
 	mas := sectionByID(t, all, "mas")
-	if !mas.Disabled || mas.Available || mas.Reason != "disabled" {
+	if !mas.Disabled || mas.Available || mas.Status != "disabled" || mas.Reason != "disabled" {
 		t.Fatalf("mas JSON = %+v, want disabled with reason", mas)
 	}
 	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
 		other := sectionByID(t, all, otherID)
 		wantReason := fmt.Sprintf("platform [%s] does not include %s", otherPlatformName(runtime.GOOS), runtime.GOOS)
-		if other.Disabled || other.Available || other.Reason != wantReason {
+		if other.Disabled || other.Available || other.Status != "other-platform" || other.Reason != wantReason {
 			t.Fatalf("%s JSON = %+v, want other-platform reason %q", otherID, other, wantReason)
 		}
 	}
@@ -432,7 +447,7 @@ sections:
 		t.Fatalf("validate: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = env.run(t, "validate", "--json")
-	wantJSON := fmt.Sprintf("{\"ok\":true,\"config\":%q}\n", env.configPath())
+	wantJSON := fmt.Sprintf("{\"ok\":true,\"config\":%q,\"exists\":true}\n", env.configPath())
 	if code != 0 || stderr != "" || stdout != wantJSON {
 		t.Fatalf("validate --json: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantJSON)
 	}
@@ -442,7 +457,7 @@ func TestIntegrationAddRemoveRoundTrip(t *testing.T) {
 	env := newIntegrationEnv(t)
 
 	stdout, stderr, code := env.run(t, "add", "my-tool", "--run", "mytool update", "--label", "My Tool")
-	if code != 0 || stderr != "" || stdout != "added my-tool\n" {
+	if code != 0 || stderr != requireWarning("my-tool", "my-tool") || stdout != "added my-tool\n" {
 		t.Fatalf("add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	if _, err := os.Stat(env.configPath()); err != nil {
@@ -461,7 +476,7 @@ func TestIntegrationAddRemoveRoundTrip(t *testing.T) {
 	assertContains(t, stderr, "already exists; use --force to replace")
 
 	stdout, stderr, code = env.run(t, "add", "my-tool", "--force", "--run", "new command", "--label", "New")
-	if code != 0 || stderr != "" || stdout != "replaced my-tool\n" {
+	if code != 0 || stderr != requireWarning("my-tool", "my-tool") || stdout != "replaced my-tool\n" {
 		t.Fatalf("force add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 
@@ -830,5 +845,67 @@ func TestIntegrationPlainOmitsInteractive(t *testing.T) {
 	assertNotContains(t, stdout, "release-upgrade")
 	if log := env.log(t); strings.Contains(log, "do-release-upgrade") {
 		t.Fatalf("interactive section invoked in plain mode; log:\n%s", log)
+	}
+}
+
+func TestIntegrationVersionCommands(t *testing.T) {
+	env := newIntegrationEnv(t)
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		stdout, stderr, code := env.run(t, args...)
+		if code != 0 || stderr != "" || stdout != "update-all v9.9.9\n" {
+			t.Fatalf("%v: code = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestIntegrationValidateMissingAndExisting(t *testing.T) {
+	env := newIntegrationEnv(t)
+
+	stdout, stderr, code := env.run(t, "validate")
+	wantText := "config ok: " + env.configPath() + " (no file; using built-in defaults)\n"
+	if code != 0 || stderr != "" || stdout != wantText {
+		t.Fatalf("validate missing: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantText)
+	}
+	stdout, stderr, code = env.run(t, "validate", "--json")
+	wantJSON := fmt.Sprintf("{\"ok\":true,\"config\":%q,\"exists\":false}\n", env.configPath())
+	if code != 0 || stderr != "" || stdout != wantJSON {
+		t.Fatalf("validate --json missing: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantJSON)
+	}
+
+	env.writeConfig(t, "version: 1\n")
+	stdout, stderr, code = env.run(t, "validate")
+	wantText = "config ok: " + env.configPath() + "\n"
+	if code != 0 || stderr != "" || stdout != wantText {
+		t.Fatalf("validate existing: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantText)
+	}
+	stdout, stderr, code = env.run(t, "validate", "--json")
+	wantJSON = fmt.Sprintf("{\"ok\":true,\"config\":%q,\"exists\":true}\n", env.configPath())
+	if code != 0 || stderr != "" || stdout != wantJSON {
+		t.Fatalf("validate --json existing: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantJSON)
+	}
+}
+
+func TestIntegrationAddUnavailableWarning(t *testing.T) {
+	env := newIntegrationEnv(t)
+
+	stdout, stderr, code := env.run(t, "add", "mytool", "--run", "mytool update")
+	if code != 0 || stdout != "added mytool\n" || stderr != requireWarning("mytool", "mytool") {
+		t.Fatalf("add missing require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	env.installStub(t, "mytool", "")
+	stdout, stderr, code = env.run(t, "add", "found-tool", "--run", "found update", "--require", "mytool")
+	if code != 0 || stdout != "added found-tool\n" || stderr != "" {
+		t.Fatalf("add found require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "add", "no-req-tool", "--run", "no-req update", "--no-require")
+	if code != 0 || stdout != "added no-req-tool\n" || stderr != "" {
+		t.Fatalf("add --no-require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "add", "no-req-tool", "--force", "--run", "no-req update", "--require", "missing-cmd")
+	if code != 0 || stdout != "replaced no-req-tool\n" || stderr != requireWarning("missing-cmd", "no-req-tool") {
+		t.Fatalf("replace with missing require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }

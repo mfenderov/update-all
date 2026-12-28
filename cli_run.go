@@ -88,7 +88,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	if asJSON {
 		return runJSON(ctx, chosen, stdout)
 	}
-	return runPlainChosen(ctx, version, chosen, stdout)
+	return runPlainChosen(ctx, currentVersion(), chosen, stdout)
 }
 
 // selectSections resolves requested section IDs against cat. With no IDs it

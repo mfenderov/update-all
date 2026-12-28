@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mfenderov/update-all/v2/internal/updater"
 )
 
 type cliTestEnv struct {
@@ -61,8 +63,13 @@ func runCLI(args ...string) (stdout, stderr string, code int) {
 	return outBuf.String(), errBuf.String(), code
 }
 
+func requireWarning(require, id string) string {
+	return fmt.Sprintf("warning: command \"%s\" is not on PATH; section \"%s\" is unavailable. Re-add with --no-require or --require <command> to change it.\n", require, id)
+}
+
 type testListJSON struct {
 	Config   string            `json:"config"`
+	Version  string            `json:"version"`
 	Sections []testListSection `json:"sections"`
 }
 
@@ -74,6 +81,7 @@ type testListSection struct {
 	Require         string   `json:"require"`
 	Steps           []string `json:"steps"`
 	Available       bool     `json:"available"`
+	Status          string   `json:"status"`
 	Reason          string   `json:"reason"`
 	Interactive     bool     `json:"interactive"`
 	DefaultSelected bool     `json:"default_selected"`
@@ -375,23 +383,37 @@ sections:
 	if err := json.Unmarshal([]byte(stdout), &top); err != nil {
 		t.Fatalf("list --json invalid: %v\n%s", err, stdout)
 	}
-	if len(top) != 2 || top["config"] == nil || top["sections"] == nil {
-		t.Fatalf("list --json top-level keys = %v, want config and sections", top)
+	if len(top) != 3 || top["config"] == nil || top["version"] == nil || top["sections"] == nil {
+		t.Fatalf("list --json top-level keys = %v, want config, version, and sections", top)
+	}
+	var rawSections struct {
+		Sections []map[string]json.RawMessage `json:"sections"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &rawSections); err != nil {
+		t.Fatalf("list --json sections invalid: %v", err)
+	}
+	for _, sec := range rawSections.Sections {
+		if len(sec) != 13 {
+			t.Fatalf("section JSON keys = %d (%v), want 13", len(sec), sec)
+		}
 	}
 	list := parseListJSON(t, stdout)
 	if list.Config != env.path {
 		t.Fatalf("config = %q, want %q", list.Config, env.path)
 	}
+	if list.Version != currentVersion() || list.Version == "" {
+		t.Fatalf("version = %q, want %q", list.Version, currentVersion())
+	}
 	mine := sectionByID(t, list, "my-tool")
 	if mine.Label != "My Tool" || mine.Source != "custom" ||
 		!slices.Equal(mine.Platform, []string{"linux", "darwin"}) ||
 		mine.Require != "mytool" || !slices.Equal(mine.Steps, []string{"mytool update", "mytool extra"}) ||
-		!mine.Available || mine.Reason != "" || mine.Interactive ||
+		!mine.Available || mine.Status != "available" || mine.Reason != "" || mine.Interactive ||
 		!mine.DefaultSelected || mine.Sudo || mine.Disabled {
 		t.Fatalf("my-tool JSON = %+v", mine)
 	}
 	absent := sectionByID(t, list, "absent-tool")
-	if absent.Available || absent.Reason != "missing command: absent-cmd" || absent.Source != "custom" {
+	if absent.Available || absent.Status != "unavailable" || absent.Reason != "missing command: absent-cmd" || absent.Source != "custom" {
 		t.Fatalf("absent-tool JSON = %+v", absent)
 	}
 	brew := sectionByID(t, list, "brew")
@@ -399,7 +421,7 @@ sections:
 		!slices.Equal(brew.Platform, []string{"linux", "darwin"}) ||
 		brew.Require != "brew" ||
 		!slices.Equal(brew.Steps, []string{"brew update", "brew upgrade", "brew cleanup"}) ||
-		!brew.Available || brew.Reason != "" || brew.Interactive ||
+		!brew.Available || brew.Status != "available" || brew.Reason != "" || brew.Interactive ||
 		!brew.DefaultSelected || brew.Sudo || brew.Disabled {
 		t.Fatalf("brew JSON = %+v", brew)
 	}
@@ -407,7 +429,11 @@ sections:
 	if special.Steps == nil || len(special.Steps) != 0 {
 		t.Fatalf("special section steps = %+v, want empty array", special.Steps)
 	}
-	if special.Source != "builtin" || special.DefaultSelected != true {
+	wantSpecialStatus := "unavailable"
+	if special.Available {
+		wantSpecialStatus = "available"
+	}
+	if special.Source != "builtin" || !special.DefaultSelected || special.Status != wantSpecialStatus {
 		t.Fatalf("special section JSON = %+v", special)
 	}
 	assertNoSection(t, list, "mas")
@@ -421,13 +447,13 @@ sections:
 	}
 	all := parseListJSON(t, stdout)
 	mas := sectionByID(t, all, "mas")
-	if !mas.Disabled || mas.Available || mas.Reason != "disabled" {
+	if !mas.Disabled || mas.Available || mas.Status != "disabled" || mas.Reason != "disabled" {
 		t.Fatalf("mas JSON = %+v, want disabled with reason", mas)
 	}
 	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
 		other := sectionByID(t, all, otherID)
 		wantReason := fmt.Sprintf("platform [%s] does not include %s", otherPlatformName(runtime.GOOS), runtime.GOOS)
-		if other.Disabled || other.Available || other.Reason != wantReason {
+		if other.Disabled || other.Available || other.Status != "other-platform" || other.Reason != wantReason {
 			t.Fatalf("%s JSON = %+v, want other-platform reason %q", otherID, other, wantReason)
 		}
 	}
@@ -440,7 +466,7 @@ func TestCLIValidateOKAndError(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("validate missing config: code = %d, stderr = %q", code, stderr)
 	}
-	if want := "config ok: " + env.path + "\n"; stdout != want {
+	if want := "config ok: " + env.path + " (no file; using built-in defaults)\n"; stdout != want {
 		t.Fatalf("validate stdout = %q, want %q", stdout, want)
 	}
 
@@ -449,8 +475,24 @@ func TestCLIValidateOKAndError(t *testing.T) {
 		t.Fatalf("validate --json missing config: code = %d, stderr = %q", code, stderr)
 	}
 	pathJSON, _ := json.Marshal(env.path)
-	if want := "{\"ok\":true,\"config\":" + string(pathJSON) + "}\n"; stdout != want {
+	if want := "{\"ok\":true,\"config\":" + string(pathJSON) + ",\"exists\":false}\n"; stdout != want {
 		t.Fatalf("validate --json stdout = %q, want %q", stdout, want)
+	}
+
+	env.writeConfig(t, "version: 1\n")
+	stdout, stderr, code = runCLI("validate")
+	if code != 0 || stderr != "" {
+		t.Fatalf("validate existing config: code = %d, stderr = %q", code, stderr)
+	}
+	if want := "config ok: " + env.path + "\n"; stdout != want {
+		t.Fatalf("validate existing stdout = %q, want %q", stdout, want)
+	}
+	stdout, stderr, code = runCLI("validate", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("validate --json existing config: code = %d, stderr = %q", code, stderr)
+	}
+	if want := "{\"ok\":true,\"config\":" + string(pathJSON) + ",\"exists\":true}\n"; stdout != want {
+		t.Fatalf("validate --json existing stdout = %q, want %q", stdout, want)
 	}
 
 	env.writeConfig(t, "version: 2\n")
@@ -493,7 +535,7 @@ func TestCLIAddRemoveRoundTrip(t *testing.T) {
 	env := newCLITestEnv(t)
 
 	stdout, stderr, code := runCLI("add", "my-tool", "--run", "my-tool update", "--label", "My Tool", "--require", "mytool")
-	if code != 0 || stderr != "" || stdout != "added my-tool\n" {
+	if code != 0 || stderr != requireWarning("mytool", "my-tool") || stdout != "added my-tool\n" {
 		t.Fatalf("add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	data, err := os.ReadFile(env.path)
@@ -522,7 +564,7 @@ func TestCLIAddRemoveRoundTrip(t *testing.T) {
 	}
 
 	stdout, stderr, code = runCLI("add", "my-tool", "--run", "other cmd", "--label", "Replaced", "--force")
-	if code != 0 || stderr != "" || stdout != "replaced my-tool\n" {
+	if code != 0 || stderr != requireWarning("my-tool", "my-tool") || stdout != "replaced my-tool\n" {
 		t.Fatalf("force add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = runCLI("list", "--json")
@@ -710,19 +752,20 @@ func TestCLIAddFlagsDefaults(t *testing.T) {
 	newCLITestEnv(t)
 
 	adds := []struct {
-		args []string
-		id   string
+		args       []string
+		id         string
+		wantStderr string
 	}{
-		{[]string{"add", "plain-tool", "--run", "plain-tool update"}, "plain-tool"},
-		{[]string{"add", "no-req", "--no-require", "--run", "no-req update"}, "no-req"},
-		{[]string{"add", "empty-req", "--run", "empty-req update", "--require", ""}, "empty-req"},
-		{[]string{"add", "custom-label", "--label", "Custom Label", "--run", "custom-label update"}, "custom-label"},
-		{[]string{"add", "multi", "--run", "first", "--run", "-second", "--label", "Multi"}, "multi"},
+		{[]string{"add", "plain-tool", "--run", "plain-tool update"}, "plain-tool", requireWarning("plain-tool", "plain-tool")},
+		{[]string{"add", "no-req", "--no-require", "--run", "no-req update"}, "no-req", ""},
+		{[]string{"add", "empty-req", "--run", "empty-req update", "--require", ""}, "empty-req", ""},
+		{[]string{"add", "custom-label", "--label", "Custom Label", "--run", "custom-label update"}, "custom-label", requireWarning("custom-label", "custom-label")},
+		{[]string{"add", "multi", "--run", "first", "--run", "-second", "--label", "Multi"}, "multi", requireWarning("multi", "multi")},
 	}
 	for _, tc := range adds {
 		stdout, stderr, code := runCLI(tc.args...)
-		if code != 0 || stderr != "" || stdout != "added "+tc.id+"\n" {
-			t.Fatalf("add %q: code = %d, stdout = %q, stderr = %q", tc.args, code, stdout, stderr)
+		if code != 0 || stderr != tc.wantStderr || stdout != "added "+tc.id+"\n" {
+			t.Fatalf("add %q: code = %d, stdout = %q, stderr = %q, want stderr %q", tc.args, code, stdout, stderr, tc.wantStderr)
 		}
 	}
 
@@ -790,13 +833,25 @@ func TestCLIHelp(t *testing.T) {
 		t.Fatalf("help: code = %d, stderr = %q", code, mainErr)
 	}
 	for _, want := range []string{
-		"list", "run", "add", "remove", "init", "validate", "help",
+		"list", "run", "add", "remove", "init", "validate", "help", "version",
 		"--all", "--json", "--label", "--require", "--no-require", "--run", "--force",
-		"XDG_CONFIG_HOME", "Exit codes",
-		`"type":"section_start"`, `"type":"section_result"`, `"type":"summary"`,
-		`"type":"error"`, `"sections"`,
+		"XDG_CONFIG_HOME", "Exit codes", "Examples:",
+		"update-all list --json",
+		"update-all run brew npm",
+		"update-all add mytool --run 'mytool update' --no-require",
+		"update-all --version",
 	} {
 		assertContains(t, mainOut, want)
+	}
+	for _, unwanted := range []string{
+		"Flag parsing:",
+		`"type":"section_start"`,
+		`"type":"section_result"`,
+		`"type":"summary"`,
+		`"type":"error"`,
+		`"sections"`,
+	} {
+		assertNotContains(t, mainOut, unwanted)
 	}
 
 	for _, args := range [][]string{{"--help"}, {"-h"}} {
@@ -807,8 +862,8 @@ func TestCLIHelp(t *testing.T) {
 	}
 
 	commands := map[string][]string{
-		"list":     {"--all", "--json", "overridden"},
-		"validate": {"--json"},
+		"list":     {"--all", "--json", "overridden", `"status"`, `"version"`},
+		"validate": {"--json", `"exists"`, "no file"},
 		"add":      {"--label", "--require", "--no-require", "--run", "--force"},
 		"remove":   {"<id>", "enabled: false"},
 		"init":     {"--help", "initialized", "updated"},
@@ -828,6 +883,11 @@ func TestCLIHelp(t *testing.T) {
 			}
 		}
 	}
+	versionOut, versionErr, versionCode := runCLI("help", "version")
+	if versionCode != 0 || versionErr != "" {
+		t.Fatalf("help version: code = %d, stderr = %q", versionCode, versionErr)
+	}
+	assertContains(t, versionOut, "Usage: update-all version")
 
 	unknownCases := [][]string{
 		{"frobnicate"},
@@ -909,5 +969,110 @@ func TestCLIListConfigErrors(t *testing.T) {
 	if got.Type != "error" || got.Code != "config" || !strings.Contains(got.Message, "version must be 1") ||
 		!strings.Contains(got.Message, env.path) {
 		t.Fatalf("list --json error = %+v", got)
+	}
+}
+
+func TestEffectiveVersion(t *testing.T) {
+	if got := effectiveVersion("v9.9.9"); got != "v9.9.9" {
+		t.Fatalf("effectiveVersion(v9.9.9) = %q, want v9.9.9", got)
+	}
+	if got := effectiveVersion("dev"); got == "" {
+		t.Fatal("effectiveVersion(dev) must not be empty")
+	}
+	if got := effectiveVersion(""); got == "" {
+		t.Fatal("effectiveVersion(\"\") must not be empty")
+	}
+	oldVersion := version
+	version = "v1.2.3"
+	t.Cleanup(func() { version = oldVersion })
+	if got := currentVersion(); got != "v1.2.3" {
+		t.Fatalf("currentVersion() = %q, want v1.2.3", got)
+	}
+}
+
+func TestCLIVersionCommands(t *testing.T) {
+	oldVersion := version
+	version = "v9.9.9"
+	t.Cleanup(func() { version = oldVersion })
+
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		stdout, stderr, code := runCLI(args...)
+		if code != 0 || stderr != "" || stdout != "update-all v9.9.9\n" {
+			t.Fatalf("%v: code = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+
+	stdout, stderr, code := runCLI("frobnicate")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown command") {
+		t.Fatalf("unknown command: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestCLIAddUnavailableWarning(t *testing.T) {
+	env := newCLITestEnv(t)
+
+	stdout, stderr, code := runCLI("add", "missing-tool", "--run", "missing-tool update")
+	if code != 0 || stdout != "added missing-tool\n" || stderr != requireWarning("missing-tool", "missing-tool") {
+		t.Fatalf("add missing require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	env.installStub(t, "tool-found")
+	stdout, stderr, code = runCLI("add", "found-tool", "--run", "found update", "--require", "tool-found")
+	if code != 0 || stdout != "added found-tool\n" || stderr != "" {
+		t.Fatalf("add found require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI("add", "no-req-tool", "--run", "no-req update", "--no-require")
+	if code != 0 || stdout != "added no-req-tool\n" || stderr != "" {
+		t.Fatalf("add --no-require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI("add", "empty-req-tool", "--run", "empty update", "--require", "")
+	if code != 0 || stdout != "added empty-req-tool\n" || stderr != "" {
+		t.Fatalf("add empty require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI("add", "missing-tool", "--force", "--run", "missing-tool update", "--require", "")
+	if code != 0 || stdout != "replaced missing-tool\n" || stderr != "" {
+		t.Fatalf("replace with empty require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI("add", "found-tool", "--force", "--run", "found update", "--require", "still-missing")
+	if code != 0 || stdout != "replaced found-tool\n" || stderr != requireWarning("still-missing", "found-tool") {
+		t.Fatalf("replace with missing require: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestWriteListTextTTYAndPiped(t *testing.T) {
+	entries := []updater.ListEntry{
+		{Section: updater.Section{ID: "brew", Source: updater.SourceBuiltin}, Available: true},
+		{Section: updater.Section{ID: "absent-tool", Source: updater.SourceCustom}, Reason: "missing command: absent-cmd"},
+		{Section: updater.Section{ID: "mas", Source: updater.SourceBuiltin}, Disabled: true, Reason: "disabled"},
+		{Section: updater.Section{ID: "softwareupdate", Source: updater.SourceBuiltin}, OtherPlatform: true, Reason: "platform [darwin] does not include linux"},
+	}
+
+	var piped bytes.Buffer
+	if stdoutIsTerminal(&piped) {
+		t.Fatal("bytes.Buffer must not be detected as a terminal")
+	}
+	writeListText(&piped, entries, false)
+	wantPiped := "brew\tavailable\tbuiltin\n" +
+		"absent-tool\tunavailable\tcustom (missing command: absent-cmd)\n" +
+		"mas\tdisabled\tbuiltin (disabled)\n" +
+		"softwareupdate\tother-platform\tbuiltin (platform [darwin] does not include linux)\n"
+	if got := piped.String(); got != wantPiped {
+		t.Fatalf("piped list text = %q, want %q", got, wantPiped)
+	}
+
+	var tty bytes.Buffer
+	writeListText(&tty, entries, true)
+	wantTTY := "ID              STATUS          SOURCE\n" +
+		"brew            available       builtin\n" +
+		"absent-tool     unavailable     custom (missing command: absent-cmd)\n" +
+		"mas             disabled        builtin (disabled)\n" +
+		"softwareupdate  other-platform  builtin (platform [darwin] does not include linux)\n" +
+		"\n4 sections · 1 available · 1 unavailable · 1 disabled · 1 other-platform\n"
+	if got := tty.String(); got != wantTTY {
+		t.Fatalf("tty list text = %q, want %q", got, wantTTY)
 	}
 }

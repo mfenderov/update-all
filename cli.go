@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/mfenderov/update-all/v2/internal/updater"
@@ -33,6 +35,7 @@ type cliErrorJSON struct {
 type validateOKJSON struct {
 	OK     bool   `json:"ok"`
 	Config string `json:"config"`
+	Exists bool   `json:"exists"`
 }
 
 // writeCLIError writes e to stderr in text or single-line JSON form and
@@ -155,6 +158,11 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return writeUsageError(stderr, false, cliError{Code: "usage", Message: "missing command"})
 	}
+	switch args[0] {
+	case "--version", "-v", "version":
+		fmt.Fprintf(stdout, "update-all %s\n", currentVersion())
+		return 0
+	}
 	command, rest := args[0], args[1:]
 	switch command {
 	case "help", "-h", "--help":
@@ -198,8 +206,14 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	if err := store.Validate(); err != nil {
 		return writeCLIError(stderr, asJSON, cliError{Code: "config", Message: err.Error()})
 	}
+	_, statErr := os.Stat(store.Path())
+	exists := statErr == nil
 	if asJSON {
-		_ = json.NewEncoder(stdout).Encode(validateOKJSON{OK: true, Config: store.Path()})
+		_ = json.NewEncoder(stdout).Encode(validateOKJSON{OK: true, Config: store.Path(), Exists: exists})
+		return 0
+	}
+	if !exists {
+		fmt.Fprintf(stdout, "config ok: %s (no file; using built-in defaults)\n", store.Path())
 		return 0
 	}
 	fmt.Fprintf(stdout, "config ok: %s\n", store.Path())
@@ -262,6 +276,8 @@ func usageFor(command string) (string, bool) {
 		return listUsage, true
 	case "validate":
 		return validateUsage, true
+	case "version":
+		return versionUsage, true
 	case "init":
 		return initUsage, true
 	case "add":
@@ -330,6 +346,11 @@ func runAdd(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "added %s\n", id)
 	}
+	if require != "" {
+		if _, err := exec.LookPath(require); err != nil {
+			fmt.Fprintf(stderr, "warning: command %q is not on PATH; section %q is unavailable. Re-add with --no-require or --require <command> to change it.\n", require, id)
+		}
+	}
 	return 0
 }
 
@@ -383,6 +404,7 @@ Usage:
   update-all remove <id>
   update-all init [--help]
   update-all validate [--json]
+  update-all version | --version | -v
   update-all help [command]
   update-all -h | --help
 
@@ -393,11 +415,16 @@ Commands:
   remove    remove a custom section
   init      write a full editable config with all built-in sections
   validate  validate the config file without running anything
+  version   print the update-all version
   help      show general help or help for one command
 
-Flag parsing:
-  --flag value and --flag=value are both accepted; flags may appear before or
-  after positionals. -- ends flag parsing. -h and --help print help.
+Examples:
+  update-all
+  update-all list --json
+  update-all run brew npm
+  update-all add mytool --run 'mytool update' --no-require
+  update-all init
+  update-all --version
 
 Config:
   $XDG_CONFIG_HOME/update-all/config.yaml when XDG_CONFIG_HOME is absolute,
@@ -408,17 +435,6 @@ Exit codes:
   1  run finished with failures or was cancelled
   2  usage, config, write, or selection error
 
-JSON output:
-  list --json prints one object on stdout:
-    {"config":"/home/me/.config/update-all/config.yaml","sections":[{"id":"brew","label":"brew","source":"builtin","platform":["linux","darwin"],"require":"brew","steps":["brew update","brew upgrade","brew cleanup"],"available":true,"reason":"","interactive":false,"default_selected":true,"sudo":false,"disabled":false}]}
-  run --json prints NDJSON events on stdout, one per line:
-    {"type":"section_start","id":"brew","label":"brew"}
-    {"type":"line","id":"brew","line":"..."}
-    {"type":"section_result","id":"brew","label":"brew","status":"ok","note":"","duration_ms":1234}
-    {"type":"summary","ok":true,"failed":[],"skipped":[]}
-  Errors with --json are one object on stderr:
-    {"type":"error","code":"config","message":"...","details":[{"id":"...","code":"...","message":"..."}]}
-
 Run 'update-all help <command>' for command help.
 `
 
@@ -427,14 +443,22 @@ const validateUsage = `Usage: update-all validate [--json]
 Validate the user config file and built-in data without running anything.
 
 Flags:
-  --json      print {"ok":true,"config":"<path>"} on success
+  --json      print {"ok":true,"config":"<path>","exists":true} on success
   -h, --help  show this help
 
 Success (text): config ok: <path>
-Success (JSON): {"ok":true,"config":"<path>"}
+  No config file: config ok: <path> (no file; using built-in defaults)
+Success (JSON): {"ok":true,"config":"<path>","exists":true}
+  exists is false when the config file does not exist.
 Errors with --json: {"type":"error","code":"config","message":"..."} on stderr.
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
 Exit codes: 0 config ok; 2 usage or config error.
+`
+
+const versionUsage = `Usage: update-all version | --version | -v
+
+Print the update-all version to stdout.
+Exit codes: 0 always.
 `
 
 const initUsage = `Usage: update-all init [--help]
@@ -510,6 +534,6 @@ Exit codes: 0 success; 1 failure or cancelled; 2 usage, config, or selection err
 
 const helpUsage = `Usage: update-all help [command]
 
-Show general help, or help for one command: list, run, add, remove, init, validate, help.
+Show general help, or help for one command: list, run, add, remove, init, validate, version, help.
 Exit codes: 0 success; 2 unknown command.
 `

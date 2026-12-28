@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"text/tabwriter"
 
 	"github.com/mfenderov/update-all/v2/internal/updater"
+	"golang.org/x/term"
 )
 
 type listOutputJSON struct {
 	Config   string            `json:"config"`
+	Version  string            `json:"version"`
 	Sections []listSectionJSON `json:"sections"`
 }
 
@@ -21,6 +25,7 @@ type listSectionJSON struct {
 	Require         string   `json:"require"`
 	Steps           []string `json:"steps"`
 	Available       bool     `json:"available"`
+	Status          string   `json:"status"`
 	Reason          string   `json:"reason"`
 	Interactive     bool     `json:"interactive"`
 	DefaultSelected bool     `json:"default_selected"`
@@ -38,10 +43,12 @@ Flags:
   --json      print one JSON object on stdout
   -h, --help  show this help
 
-Text format: <id>, TAB, <status>, TAB, <source>, followed by " (<reason>)"
+Text format (piped): <id>, TAB, <status>, TAB, <source>, followed by " (<reason>)"
 when the reason is non-empty.
+On a terminal, list prints an aligned table with ID, STATUS, and SOURCE columns
+and a summary footer.
 Status values: available, unavailable, disabled, other-platform.
-JSON: {"config":"/path/config.yaml","sections":[{"id":"brew","label":"brew","source":"builtin","platform":["linux","darwin"],"require":"brew","steps":["brew update"],"available":true,"reason":"","interactive":false,"default_selected":true,"sudo":false,"disabled":false}]}
+JSON: {"config":"/path/config.yaml","version":"v2.2.0","sections":[{"id":"brew","label":"brew","source":"builtin","platform":["linux","darwin"],"require":"brew","steps":["brew update"],"available":true,"status":"available","reason":"","interactive":false,"default_selected":true,"sudo":false,"disabled":false}]}
 Errors with --json: {"type":"error","code":"config","message":"..."} on stderr.
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
 Exit codes: 0 success; 2 usage or config error.
@@ -75,9 +82,18 @@ func runList(args []string, stdout, stderr io.Writer) int {
 	if asJSON {
 		writeListJSON(stdout, store.Path(), entries)
 	} else {
-		writeListText(stdout, entries)
+		writeListText(stdout, entries, stdoutIsTerminal(stdout))
 	}
 	return 0
+}
+
+// stdoutIsTerminal reports whether out is a usable terminal for a table layout.
+func stdoutIsTerminal(out io.Writer) bool {
+	file, ok := out.(*os.File)
+	if !ok || file == nil || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	return term.IsTerminal(int(file.Fd()))
 }
 
 func defaultListEntries(entries []updater.ListEntry) []updater.ListEntry {
@@ -91,14 +107,37 @@ func defaultListEntries(entries []updater.ListEntry) []updater.ListEntry {
 	return filtered
 }
 
-func writeListText(out io.Writer, entries []updater.ListEntry) {
-	for _, entry := range entries {
-		line := fmt.Sprintf("%s\t%s\t%s", entry.Section.ID, listStatus(entry), entry.Section.Source)
-		if entry.Reason != "" {
-			line += " (" + entry.Reason + ")"
+func writeListText(out io.Writer, entries []updater.ListEntry, tty bool) {
+	if !tty {
+		for _, entry := range entries {
+			id, status, source := listTextColumns(entry)
+			fmt.Fprintf(out, "%s\t%s\t%s\n", id, status, source)
 		}
-		fmt.Fprintln(out, line)
+		return
 	}
+	writeListTable(out, entries)
+}
+
+func listTextColumns(entry updater.ListEntry) (id, status, source string) {
+	source = string(entry.Section.Source)
+	if entry.Reason != "" {
+		source += " (" + entry.Reason + ")"
+	}
+	return entry.Section.ID, listStatus(entry), source
+}
+
+func writeListTable(out io.Writer, entries []updater.ListEntry) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATUS\tSOURCE")
+	counts := make(map[string]int)
+	for _, entry := range entries {
+		id, status, source := listTextColumns(entry)
+		counts[status]++
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", id, status, source)
+	}
+	_ = tw.Flush()
+	fmt.Fprintf(out, "\n%d sections · %d available · %d unavailable · %d disabled · %d other-platform\n",
+		len(entries), counts["available"], counts["unavailable"], counts["disabled"], counts["other-platform"])
 }
 
 func listStatus(entry updater.ListEntry) string {
@@ -119,7 +158,7 @@ func writeListJSON(out io.Writer, configPath string, entries []updater.ListEntry
 	for _, entry := range entries {
 		sections = append(sections, newListSectionJSON(entry))
 	}
-	_ = json.NewEncoder(out).Encode(listOutputJSON{Config: configPath, Sections: sections})
+	_ = json.NewEncoder(out).Encode(listOutputJSON{Config: configPath, Version: currentVersion(), Sections: sections})
 }
 
 func newListSectionJSON(entry updater.ListEntry) listSectionJSON {
@@ -132,6 +171,7 @@ func newListSectionJSON(entry updater.ListEntry) listSectionJSON {
 		Require:         sec.Require,
 		Steps:           nonNilStrings(sec.Steps),
 		Available:       entry.Available,
+		Status:          listStatus(entry),
 		Reason:          entry.Reason,
 		Interactive:     sec.Interactive != nil,
 		DefaultSelected: updater.DefaultSelected(sec),
