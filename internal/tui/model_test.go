@@ -301,7 +301,7 @@ func TestEnterWithNoneSelectedStays(t *testing.T) {
 		Version:  "test",
 		Sections: []updater.Section{testAvailableSection("brew"), testAvailableSection("npm")},
 	})
-	// Uncheck all via 'a' twice (defaults are all checked for these two).
+	// Uncheck all via 'a' once (defaults are all checked for these two).
 	m, _ = sendKey(m, runeKey('a'))
 	if m.rows[0].checked || m.rows[1].checked {
 		t.Fatal("setup: expected all unchecked after a from all-checked")

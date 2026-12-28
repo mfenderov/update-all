@@ -704,7 +704,10 @@ Notes:
   `PATH`, or the target of its symlink, has a path containing `corepack`
   (case-insensitive). Corepack manages the pnpm version, so the pnpm section
   skips `pnpm self-update` and runs only `pnpm update -g`. `list --json` shows
-  the steps that apply to the detected pnpm.
+  the steps that apply to the detected pnpm. If `update-all init` materialized
+  the pnpm entry before v2.3.1, that entry is a full declarative override:
+  delete it or replace it with a `special: pnpm` reference to get the
+  Corepack-aware section.
 - `cloudflared update` with exit code 11 is treated as success.
 - `claude plugin list --json` is parsed in Go. `jq` is not needed.
 - Failure to upgrade `bun` itself is a warning only. It does not fail the
