@@ -26,7 +26,7 @@ func loadFor(goos, path string) ([]Section, error) {
 	disabled := disabledSet(doc.Disabled)
 	sections := activeSections(builtinSections(), disabled)
 	sections = append(sections, customSections(doc.Sections, goos)...)
-	return append(sections, activeSections(osSections(goos), disabled)...), nil
+	return append(sections, activeSections(builtinOSSections(goos), disabled)...), nil
 }
 
 func activeSections(sections []Section, disabled map[string]bool) []Section {
@@ -60,9 +60,9 @@ func catalogFor(goos, path string) ([]ListEntry, error) {
 	disabled := disabledSet(doc.Disabled)
 	entries := sectionEntries(builtinSections(), disabled, false, goos)
 	entries = append(entries, customEntries(doc.Sections, goos)...)
-	entries = append(entries, sectionEntries(osSections(goos), disabled, false, goos)...)
+	entries = append(entries, sectionEntries(builtinOSSections(goos), disabled, false, goos)...)
 	for _, platform := range otherPlatforms(goos) {
-		entries = append(entries, sectionEntries(osSections(platform), disabled, true, goos)...)
+		entries = append(entries, sectionEntries(builtinOSSections(platform), disabled, true, goos)...)
 	}
 	return entries, nil
 }

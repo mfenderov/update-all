@@ -43,6 +43,87 @@ func TestBuiltinYAMLCanonicalOrder(t *testing.T) {
 	}
 }
 
+func TestBuiltinYAMLOSFlag(t *testing.T) {
+	doc := decodeBuiltinDoc()
+	var got []string
+	for _, spec := range doc.Sections {
+		if spec.OS {
+			got = append(got, spec.ID)
+		}
+	}
+	want := []string{"apt", "release-upgrade", "softwareupdate", "mas"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("OS-flagged builtin IDs = %q, want %q", got, want)
+	}
+}
+
+func TestBuiltinOSSectionsByPlatform(t *testing.T) {
+	newStubEnv(t)
+	tests := []struct {
+		goos string
+		want []string
+	}{
+		{goos: "linux", want: []string{"apt", "release-upgrade"}},
+		{goos: "darwin", want: []string{"softwareupdate", "mas"}},
+		{goos: "windows"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.goos, func(t *testing.T) {
+			got := ids(builtinOSSections(tt.goos))
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("builtinOSSections(%q) IDs = %q, want %q", tt.goos, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuiltinOSSectionsMetadata(t *testing.T) {
+	newStubEnv(t)
+	tests := []struct {
+		goos        string
+		id          string
+		require     string
+		sudo        bool
+		interactive bool
+	}{
+		{goos: "linux", id: "apt", require: "apt", sudo: true},
+		{goos: "linux", id: "release-upgrade", require: "do-release-upgrade", interactive: true},
+		{goos: "darwin", id: "softwareupdate", require: "softwareupdate", sudo: true},
+		{goos: "darwin", id: "mas", require: "mas"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			sec := sectionByID(t, builtinOSSections(tt.goos), tt.id)
+			if sec.Label != tt.id {
+				t.Fatalf("Label = %q, want %q", sec.Label, tt.id)
+			}
+			if sec.Source != SourceBuiltin {
+				t.Fatalf("Source = %q, want %q", sec.Source, SourceBuiltin)
+			}
+			if !slices.Equal(sec.Platform, []string{tt.goos}) {
+				t.Fatalf("Platform = %q, want [%q]", sec.Platform, tt.goos)
+			}
+			if sec.Require != tt.require {
+				t.Fatalf("Require = %q, want %q", sec.Require, tt.require)
+			}
+			if sec.Sudo != tt.sudo {
+				t.Fatalf("Sudo = %v, want %v", sec.Sudo, tt.sudo)
+			}
+			if sec.Editable {
+				t.Fatal("Editable = true, want false")
+			}
+			if (sec.Interactive != nil) != tt.interactive {
+				t.Fatalf("Interactive != nil = %v, want %v", sec.Interactive != nil, tt.interactive)
+			}
+			if (sec.Run != nil) == tt.interactive {
+				t.Fatalf("Run != nil = %v, want %v", sec.Run != nil, !tt.interactive)
+			}
+		})
+	}
+}
+
 func TestBuiltinSpecialPlaceholdersResolve(t *testing.T) {
 	newStubEnv(t)
 	sections := allFor("linux")

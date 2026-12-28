@@ -103,3 +103,32 @@ sections:
     require: gup
     steps:
       - run: gup update
+  - id: apt
+    os: true
+    platform: [linux]
+    require: apt
+    sudo: true
+    steps:
+      - run: sudo apt update
+      - run: sudo apt full-upgrade -y
+      - run: sudo apt autoremove -y
+  - id: release-upgrade
+    os: true
+    platform: [linux]
+    require: do-release-upgrade
+    interactive: true
+    steps:
+      - run: do-release-upgrade
+  - id: softwareupdate
+    os: true
+    platform: [darwin]
+    require: softwareupdate
+    sudo: true
+    steps:
+      - run: sudo softwareupdate -i -a
+  - id: mas
+    os: true
+    platform: [darwin]
+    require: mas
+    steps:
+      - run: mas upgrade

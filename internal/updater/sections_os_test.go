@@ -158,8 +158,9 @@ func TestReleaseUpgradeIsInteractive(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Interactive() = nil, want command")
 	}
-	if cmd.Args[0] != "do-release-upgrade" {
-		t.Fatalf("Interactive() args = %q, want %q", cmd.Args, []string{"do-release-upgrade"})
+	wantArgs := []string{"/bin/sh", "-c", "do-release-upgrade"}
+	if !slices.Equal(cmd.Args, wantArgs) {
+		t.Fatalf("Interactive() args = %q, want %q", cmd.Args, wantArgs)
 	}
 	if DefaultSelected(sec) {
 		t.Fatal("DefaultSelected(release-upgrade) = true, want false")

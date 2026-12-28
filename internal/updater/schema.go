@@ -24,6 +24,7 @@ type SectionSpec struct {
 	Sudo        bool       `yaml:"sudo,omitempty"`
 	Interactive bool       `yaml:"interactive,omitempty"`
 	Special     string     `yaml:"special,omitempty"`
+	OS          bool       `yaml:"os,omitempty"`
 	Steps       []StepSpec `yaml:"steps,omitempty"`
 }
 

@@ -23,7 +23,23 @@ func builtinSections() []Section {
 	doc := decodeBuiltinDoc()
 	sections := make([]Section, 0, len(doc.Sections))
 	for _, spec := range doc.Sections {
-		sections = append(sections, builtinSection(spec))
+		if !spec.OS {
+			sections = append(sections, builtinSection(spec))
+		}
+	}
+	return sections
+}
+
+// builtinOSSections returns the OS built-in sections for goos in canonical
+// order.
+func builtinOSSections(goos string) []Section {
+	doc := decodeBuiltinDoc()
+	var sections []Section
+	for _, spec := range doc.Sections {
+		if !spec.OS || !slices.Contains(sectionPlatform(spec.Platform), goos) {
+			continue
+		}
+		sections = append(sections, buildSpecSection(spec, SourceBuiltin, false))
 	}
 	return sections
 }
@@ -76,19 +92,16 @@ var specialSections = map[string]func() Section{
 
 // allFor returns every section in canonical order for goos.
 func allFor(goos string) []Section {
-	return append(builtinSections(), osSections(goos)...)
+	return append(builtinSections(), builtinOSSections(goos)...)
 }
 
-// builtinAllIDs returns every built-in section ID across all platforms.
+// builtinAllIDs returns every embedded built-in section ID across all
+// platforms.
 func builtinAllIDs() map[string]struct{} {
-	ids := make(map[string]struct{})
-	for _, sec := range builtinSections() {
-		ids[sec.ID] = struct{}{}
-	}
-	for _, goos := range []string{"linux", "darwin"} {
-		for _, sec := range osSections(goos) {
-			ids[sec.ID] = struct{}{}
-		}
+	doc := decodeBuiltinDoc()
+	ids := make(map[string]struct{}, len(doc.Sections))
+	for _, spec := range doc.Sections {
+		ids[spec.ID] = struct{}{}
 	}
 	return ids
 }
