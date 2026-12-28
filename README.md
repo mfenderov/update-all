@@ -1,7 +1,7 @@
 # update-all
 
 One command to update development tools on macOS and Linux. `update-all` is a
-Go program with a terminal UI.
+Go program with a terminal UI and a scriptable CLI.
 
 ## Install
 
@@ -57,56 +57,370 @@ Run it with no arguments:
 update-all
 ```
 
-There are no flags and no configuration environment variables. If you pass
-an argument, the program prints `update-all takes no arguments` to standard
-error and exits with code 2.
+Bare `update-all` has no flags. It reads the config file if one exists. On a
+terminal, `update-all` shows a checklist. When standard input or standard
+output is not a terminal, or `TERM` is empty or `dumb`, it runs in plain mode.
+Plain mode runs the available sections that are selected by default, in order,
+and prints progress as text. It never runs interactive sections.
 
-On a terminal, `update-all` shows a checklist. Sections that are not
-installed are listed as unavailable at the bottom. The keys are:
+A config error prints a message to standard error and exits with code 2.
+Nothing runs.
+
+On a terminal, the checklist lists available sections first, then unavailable
+sections. Unavailable rows are dimmed, have no checkbox, and show
+`(unavailable)` with the reason when there is one, for example
+`(unavailable: missing command: my-tool)`. The cursor can move to unavailable
+rows. Custom sections show `(custom)`. Disabled sections are omitted.
+
+The keys are:
 
 | Key | Action |
 | --- | --- |
 | `↑` / `↓` or `k` / `j` | Move |
-| `space` | Select or clear the section |
-| `a` | Select all, or clear all if all are selected |
+| `space` | Select or clear an available section |
+| `a` | Select all available sections, or clear all if all are selected |
 | `enter` | Start the selected sections |
+| `n` | Add a custom section |
+| `e` | Edit the custom section under the cursor |
+| `d` | Delete the custom section under the cursor |
 | `q` or `ctrl+c` | Quit |
 
-During a run, `ctrl+c` cancels the current command and shows the summary.
-`pgup` and `pgdown` scroll the log. In the summary, `↑` / `↓` selects a
-failed section, `enter` shows or hides its log, and `q` quits. The exit code
-is 1 if any section failed. It is 0 if no section failed.
+`n`, `e`, and `d` manage custom sections:
 
-When standard input or standard output is not a terminal, or `TERM` is empty
-or `dumb`, `update-all` runs in plain mode. Plain mode runs the available
-sections that are selected by default, in order, and prints progress as text.
-It never runs interactive sections.
+- `n` opens the add form. The fields are ID, Label (optional), and Command.
+  The new section uses `require: <id>` and both platforms. The form shows
+  these two values as read-only.
+- `e` edits a custom section only when it is simple: one step, one single-line
+  command, and no `env`, `ok_codes`, `ok_patterns`, `best_effort`, `sudo`, or
+  `interactive`. For other custom sections, a note points to the YAML file,
+  for example `edit in YAML: env`. Built-in sections cannot be edited.
+- `d` deletes a custom section after a `delete <id>? y/n` prompt. `y` deletes.
+  Any other key cancels, except `ctrl+c` quits. Built-in sections cannot be
+  deleted; the note tells you to disable them in YAML.
+- In the form, `tab` / `shift+tab` or `↑` / `↓` move between fields, `enter`
+  saves, and `esc` cancels. In edit mode the ID is locked. `require` and
+  `platform` are read-only. Edit them and advanced fields in the YAML file.
+
+Unavailable custom rows can be edited when simple, or deleted. If a new
+section is unavailable, the checklist shows a note with the reason.
+
+During a run, `ctrl+c` cancels the current command and shows the summary.
+`pgup` and `pgdown` scroll the log. In the summary, `↑` / `↓` selects a failed
+section, `enter` shows or hides its log, and `q` quits. The exit code is 1 if
+any section failed or the run was cancelled. It is 0 if no section failed.
 
 ### Operating system updates and `sudo`
 
-Operating system sections are selected by default. They run last.
+Operating system sections are selected by default. They run last. Custom
+sections can set `sudo: true` to use the same `sudo` preflight and skip
+behavior as operating system sections.
 
-On a terminal, if an operating system section needs `sudo`, `update-all`
-runs `sudo -v` first, with the terminal attached. If authentication fails,
-the run does not start.
+On a terminal, if a selected section needs `sudo`, `update-all` runs `sudo -v`
+first, with the terminal attached. If authentication fails, the run does not
+start.
 
-In plain mode, `update-all` checks `sudo` without a password prompt. If
-`sudo` needs a password, it skips the operating system section and prints a
-skip note. A `sudo` skip does not fail the run.
+In plain mode, and in `update-all run`, `update-all` checks `sudo` without a
+password prompt. If `sudo` needs a password, it skips the section that needs
+`sudo` and prints a skip note. A `sudo` skip does not fail the run.
 
 On Linux, `release-upgrade` runs `do-release-upgrade`. It is interactive. It
-is not selected by default. Plain mode never runs it. Select it in the
-checklist if you want it.
+is not selected by default. Plain mode and `update-all run` never run it.
+Select it in the checklist if you want it.
 
 The `opencode-service` section is skipped automatically inside an opencode
 terminal.
 
+### Command line
+
+Bare `update-all` has no flags. Use a subcommand for CLI use:
+
+| Command | Description |
+| --- | --- |
+| `update-all list [--all] [--json]` | List sections and their status |
+| `update-all run [--json] [id...]` | Run default-selected sections, or named sections |
+| `update-all add <id> [--label LABEL] [--require COMMAND \| --no-require] [--run COMMAND]... [--force]` | Add a custom section, or replace one with `--force` |
+| `update-all remove <id>` | Remove a custom section |
+| `update-all validate [--json]` | Validate the config file without running anything |
+| `update-all help [command]` | Show general help or help for one command |
+
+Flags can appear before or after positional arguments. Value flags accept
+`--flag value` and `--flag=value`. `--` ends flag parsing. `-h` and `--help`
+print help and exit 0. An unknown command or flag, or a missing value, prints
+an error and short usage to standard error, points to `update-all help`, and
+exits with code 2.
+
+The config path is `$XDG_CONFIG_HOME/update-all/config.yaml` when
+`XDG_CONFIG_HOME` is set and absolute, otherwise
+`$HOME/.config/update-all/config.yaml`. There is no CLI flag and no custom
+environment variable for this path.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success, or a run finished with no failed section |
+| 1 | A run finished with a failed section or was cancelled |
+| 2 | Usage, config, write, or selection error before running |
+
+#### `list`
+
+- Without `--all`: lists the effective sections for the current platform (not
+  disabled, current platform), including unavailable sections.
+- With `--all`: also lists disabled built-ins and sections for other
+  platforms, including custom sections whose `platform` excludes the current
+  OS.
+- Status precedence: `disabled`, `other-platform`, then `available` or
+  `unavailable` with a reason. `available` is false for disabled and
+  other-platform rows.
+- Text format: `<id>\t<status>\t<source>` per line, with ` (<reason>)`
+  appended when the reason is non-empty. Status values are `available`,
+  `unavailable`, `disabled`, and `other-platform`. Source values are
+  `builtin` and `custom`.
+- JSON prints one object on stdout:
+
+```json
+{
+  "config": "/home/me/.config/update-all/config.yaml",
+  "sections": [
+    {
+      "id": "brew",
+      "label": "brew",
+      "source": "builtin",
+      "platform": ["linux", "darwin"],
+      "require": "brew",
+      "steps": ["brew update", "brew upgrade", "brew cleanup"],
+      "available": true,
+      "reason": "",
+      "interactive": false,
+      "default_selected": true,
+      "sudo": false,
+      "disabled": false
+    }
+  ]
+}
+```
+
+`steps` is `[]` for built-in Go sections. `require` is `""` when there is no
+requirement. The exit code is 0 even when sections are unavailable.
+
+#### `run`
+
+- Without IDs: runs the default-selected available sections, same as plain
+  mode. Sudo skips, interactive sections excluded, operating system sections
+  last.
+- With IDs: looks up each ID in the full built-in and custom catalog for all
+  platforms. Duplicate IDs are ignored. Sections run in canonical order, not
+  argument order. If any ID is invalid, all errors are printed, nothing runs,
+  and the exit code is 2. Error codes are `unknown_section`,
+  `disabled_section`, `platform_mismatch`, `unavailable_section`, and
+  `interactive_section`.
+- Text output is the same as plain mode. Progress, results, and the failure
+  summary go to stdout. Standard error is empty for exit 0 and exit 1 runs.
+- With `--json`, stdout gets NDJSON events, one per line:
+
+```json
+{"type":"section_start","id":"brew","label":"brew"}
+{"type":"line","id":"brew","line":"..."}
+{"type":"section_result","id":"brew","label":"brew","status":"ok","note":"","duration_ms":1234}
+{"type":"summary","ok":true,"failed":[],"skipped":[]}
+```
+
+`status` is `ok`, `current`, `skipped`, or `failed`. Command stdout and
+stderr lines become `line` events. Best-effort warnings stay
+`warning: <name>: <note>` lines. `section_result` includes `exit_code` and
+`failed_step` (`{"index":1,"command":"..."}`) when a step failed. `summary`
+is the last event. `failed` and `skipped` contain section IDs. `ok` is false
+when any section failed or the run was cancelled. A sudo skip is a
+`section_result` with status `skipped` and note `needs sudo (no terminal)`.
+- Cancellation: text mode keeps the plain output. In JSON mode, the
+  interrupted section gets status `failed` with note `cancelled`, not-started
+  sections get status `skipped` with note `cancelled`, `summary.ok` is false,
+  and the exit code is 1.
+- With `--json`, a pre-run error (exit 2) leaves stdout empty and writes one
+  object on stderr:
+
+```json
+{"type":"error","code":"invalid_selection","message":"...","details":[{"id":"nope","code":"unknown_section","message":"..."}]}
+```
+
+`details` is present for selection errors. `code` is `usage`, `config`, or
+`invalid_selection`. Write errors use `config`.
+
+#### `add` and `remove`
+
+`update-all add <id> [--label LABEL] [--require COMMAND | --no-require] [--run COMMAND]... [--force]`
+
+- At least one `--run` is required. Repeat `--run` for more steps, in order.
+- Label defaults to the ID. Require defaults to the ID. Use `--no-require` or
+  `--require ""` to make the section always available. `--require` and
+  `--no-require` are mutually exclusive. `--require` must not contain
+  whitespace.
+- A new ID adds a custom section at the end. An existing custom ID is an
+  error unless `--force` is set. With `--force`, the section is replaced in
+  place using only the flags, and advanced fields (`platform`, `sudo`,
+  `interactive`, `env`, `ok_codes`, `ok_patterns`, `best_effort`) reset to
+  defaults.
+- Built-in IDs always fail, even with `--force`.
+- Success prints `added <id>` or `replaced <id>` to stdout. Errors print to
+  stderr and exit 2.
+
+`update-all remove <id>`
+
+- Removes a custom section, including a section for another platform.
+- A missing ID or a built-in ID is an error with exit 2. The built-in message
+  says to disable built-ins in the config.
+- Success prints `removed <id>`.
+
+#### `validate`
+
+`update-all validate [--json]` loads and validates the config and built-ins
+without running anything.
+
+- Text success: `config ok: <path>` on stdout, exit 0.
+- JSON success: `{"ok":true,"config":"<path>"}` on stdout, exit 0.
+- Failure: an error message on stderr (or one JSON error object with
+  `--json`), exit 2.
+
+#### `help`
+
+`update-all help [command]`, `-h`, and `--help` print general help or help for
+one command to stdout and exit 0. An unknown command exits 2.
+
+## Configuration
+
+The config file path is `$XDG_CONFIG_HOME/update-all/config.yaml` when
+`XDG_CONFIG_HOME` is set and absolute. Otherwise it is
+`$HOME/.config/update-all/config.yaml`. This rule is the same on Linux and
+macOS. There is no CLI flag and no custom environment variable for the path.
+
+If the path cannot be resolved because neither `XDG_CONFIG_HOME` nor `HOME`
+is set, every command except `help` prints an error to stderr and exits with
+code 2. A missing config file means no custom sections and no disabled
+built-ins. `update-all` loads and validates the config before it shows the
+TUI or runs a command. Read, parse, or validation errors go to stderr with
+the config path (and the YAML line when available), exit with code 2, and
+nothing runs.
+
+If the config path is a symlink, writes resolve the target and update the
+target file, so the symlink stays intact. A dangling symlink is a config
+error.
+
+### Schema version 1
+
+```yaml
+version: 1
+disabled:
+  - mas
+sections:
+  - id: my-tool
+    label: My Tool
+    platform: [linux, darwin]
+    require: my-tool
+    sudo: false
+    steps:
+      - run: my-tool self-update
+      - run: my-tool plugins update
+        best_effort: true
+        ok_codes: [11]
+        ok_patterns:
+          - "already up to date"
+        env:
+          MY_TOOL_NO_PROMPT: "1"
+```
+
+Top-level fields:
+
+- `version` required; must be `1`.
+- `disabled` optional list of built-in section IDs. Only built-ins can be
+  disabled. Any built-in ID from either platform is valid; disabling a
+  built-in for the other platform has no effect. Duplicate IDs are errors.
+  Custom section IDs in `disabled` are errors. Disabled sections are omitted
+  from the effective section list.
+- `sections` optional ordered list of custom sections. Order is preserved.
+  Duplicate IDs are errors. A custom ID that equals any built-in ID on either
+  platform is an error. Built-ins cannot be overridden; disable them or leave
+  them enabled.
+
+Section fields:
+
+- `id` required; must match `^[a-z0-9][a-z0-9._-]*$`.
+- `label` optional; empty is treated as omitted; default is `id`.
+- `platform` optional non-empty list from `linux`, `darwin`; default is both.
+  A custom section whose platform excludes the current OS is omitted from
+  effective runs and the TUI, but still exists for `list --all`, `remove`,
+  validation, and ID collision checks.
+- `require` optional command name or path; must not contain whitespace. The
+  section is available when `exec.LookPath` finds the command. Otherwise it is
+  unavailable with reason `missing command: <require>`. Omitted or empty means
+  the section is always available.
+- `sudo` optional bool; default `false`. Uses the same terminal `sudo`
+  preflight in the TUI and `sudo` skip in plain mode and `update-all run`.
+  Rejected with `interactive: true`.
+- `interactive` optional bool; default `false`. Interactive sections are not
+  selected by default and never run in plain mode or `update-all run`. The TUI
+  runs them in the terminal. They must have exactly one step with a non-empty
+  `run`, may set `env`, and must not set `best_effort`, `ok_codes`,
+  `ok_patterns`, or `sudo`.
+- `steps` required non-empty list for non-interactive sections.
+- `special` is internal to embedded built-ins and rejected in the user
+  config.
+
+Step fields:
+
+- `run` required non-empty string. The step runs as `/bin/sh -c <run>` with
+  the absolute shell path. Shell quoting is your responsibility.
+- `best_effort` optional bool; default `false`. A failed best-effort step is
+  a warning and does not fail the section.
+- `ok_codes` optional list of integers `0..255`. These exit codes count as
+  success. `0` is always success.
+- `ok_patterns` optional list of non-empty strings. A non-zero exit whose
+  combined output contains a pattern reports `current` (already current).
+- `env` optional map from non-empty keys (no `=`) to string values. The pairs
+  are added to the process environment in sorted key order.
+
+Validation is strict. Unknown fields anywhere, wrong types, multiple YAML
+documents, and invalid values are errors. All steps in a section run even if
+an earlier step fails. A required step failure fails the section. A missing
+command inside the shell reports shell output plus exit 127, as in a shell.
+
+### Writing the config
+
+The CLI (`add`, `remove`) and the TUI write the file atomically as canonical
+YAML: 2-space indent, field order `version`, `disabled`, `sections`, and a
+trailing newline. Comments and manual formatting are not preserved when the
+CLI or TUI rewrites the file. Manual editing remains supported.
+
+The TUI can add and edit simple single-command custom sections. TUI edits
+change `label` and `command` and keep the section position, `require`, and
+`platform`. The TUI can delete any custom section. To change `require` or
+`platform`, or to use advanced fields (`env`, `ok_codes`, `ok_patterns`,
+`best_effort`, `sudo`, `interactive`, multiple steps), edit the YAML file.
+
+Mutations refuse to change a file that does not load and validate cleanly.
+Write errors go to stderr and exit with code 2.
+
 ## What it updates
 
-Sections run one at a time, in this order. A section runs only if its tool
-is installed. All steps in a section run, even if an earlier step fails. A
-required step failure fails the section. Normal commands run with standard
-input closed, so they cannot wait for input.
+Sections run one at a time. Sections run only when their availability check
+passes: simple built-ins check their tool on `PATH`, custom sections check
+`require` when set (omitted means always available), and special built-ins
+keep their own checks. All steps in a section run, even if an earlier step
+fails. A required step failure fails the section. Normal commands run with
+standard input closed, so they cannot wait for input.
+
+Simple built-in sections are embedded YAML data in
+`internal/updater/builtin.yaml`. Special built-ins stay in Go code:
+`oh-my-zsh`, `opencode-service`, `claude`, `codex`, `sdkman`, and
+`cargo-packages`. Operating system sections also stay in Go code: `apt`,
+`release-upgrade`, `softwareupdate`, and `mas`.
+
+Effective order is:
+
+1. Built-in non-OS sections (table order, minus disabled sections).
+2. Custom sections in config order (current platform only).
+3. Operating system sections for the current OS (minus disabled sections).
+
+Operating system sections are always last.
 
 | Section | Commands |
 | --- | --- |
