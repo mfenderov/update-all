@@ -17,6 +17,12 @@ With bun:
 bun install -g @mfenderov/update-all
 ```
 
+The npm package downloads the binary for your platform from the GitHub
+Release during install. If install scripts are disabled (for example by pnpm,
+`--ignore-scripts`, or `--strict-allow-scripts`), the binary is downloaded on
+the first run instead. The download needs network access to GitHub and can use
+`HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`.
+
 With Go:
 
 ```sh
@@ -159,12 +165,17 @@ git push origin v2.0.0
 
 The workflow verifies that the commit has the exact tag. It runs the Go
 tests, `go vet`, and the Node tests. It cross-compiles the four binaries
-with the tag as the program version. It publishes the four platform npm
-packages first, then the root package, with provenance. It creates a GitHub
-Release with the four binaries and `checksums.txt`.
+with the tag as the program version. It writes the version and asset
+checksums into `package.json`, creates a GitHub Release with the four
+binaries and `checksums.txt`, and then publishes `@mfenderov/update-all`
+with provenance.
 
 One-time setup:
 
 - The npm account must own the `mfenderov` scope.
-- Create an `NPM_TOKEN` repository secret with publish rights.
-- Optionally, configure an npm trusted publisher for `release.yml`.
+- Configure an npm trusted publisher for `@mfenderov/update-all`:
+  GitHub Actions, repository `mfenderov/update-all`, workflow `release.yml`,
+  direct `npm publish` allowed. No `NPM_TOKEN` secret is needed.
+- npm cannot use OIDC for the first publish of a new package. To bootstrap,
+  publish a placeholder `0.0.1`, configure its trusted publisher, publish the
+  first real release, then unpublish `0.0.1`.

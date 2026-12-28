@@ -1,3 +1,4 @@
 /update-all
 /dist/
+/bin/*/
 node_modules/

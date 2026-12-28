@@ -71,8 +71,11 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+      - name: Install Node dependencies
+        run: npm ci
+
       - name: Node tests
-        run: node --test bin/update-all.test.js
+        run: node --test bin/update-all.test.js scripts/set-release-manifest.test.js
 
   build:
     needs: meta
@@ -128,54 +131,35 @@ jobs:
         with:
           path: inbound
 
-      - name: Place binaries in npm packages and release assets
+      - name: Collect release assets
         run: |
-          mkdir -p npm/linux-x64/bin npm/linux-arm64/bin npm/darwin-x64/bin npm/darwin-arm64/bin release-assets
-          place() {
-            src="$(find "inbound/update-all-$1" -type f | head -n 1)"
+          mkdir -p release-assets
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            src="$(find "inbound/update-all-$target" -type f | head -n 1)"
             if [ -z "$src" ]; then
-              echo "Error: no binary found for update-all-$1"
+              echo "Error: no binary found for update-all-$target"
               exit 1
             fi
-            cp "$src" "$2"
-            chmod +x "$2"
-            cp "$src" "release-assets/update-all-$1"
-            chmod +x "release-assets/update-all-$1"
-          }
-          place linux-amd64 npm/linux-x64/bin/update-all
-          place linux-arm64 npm/linux-arm64/bin/update-all
-          place darwin-amd64 npm/darwin-x64/bin/update-all
-          place darwin-arm64 npm/darwin-arm64/bin/update-all
+            cp "$src" "release-assets/update-all-$target"
+            chmod +x "release-assets/update-all-$target"
+          done
           (cd release-assets && sha256sum update-all-linux-amd64 update-all-linux-arm64 update-all-darwin-amd64 update-all-darwin-arm64 > checksums.txt)
-          ls -l npm/*/bin/update-all release-assets/
+          ls -l release-assets/
 
-      - name: Set package versions
+      - name: Set npm package manifest
         env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          npm pkg set "version=$VERSION" \
-            "optionalDependencies.@mfenderov/update-all-linux-x64=$VERSION" \
-            "optionalDependencies.@mfenderov/update-all-linux-arm64=$VERSION" \
-            "optionalDependencies.@mfenderov/update-all-darwin-x64=$VERSION" \
-            "optionalDependencies.@mfenderov/update-all-darwin-arm64=$VERSION"
-          for dir in npm/linux-x64 npm/linux-arm64 npm/darwin-x64 npm/darwin-arm64; do
-            npm --prefix "$dir" pkg set "version=$VERSION"
-          done
-          cat package.json
-          cat npm/*/package.json
-
-      - name: Publish npm packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          for dir in npm/linux-x64 npm/linux-arm64 npm/darwin-x64 npm/darwin-arm64; do
-            echo "Publishing $dir"
-            (cd "$dir" && npm publish --provenance --access public)
-          done
-          npm publish --provenance --access public
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: node scripts/set-release-manifest.js package.json "$TAG" release-assets
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
-        run: gh release create "$TAG" release-assets/* --generate-notes --verify-tag
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --generate-notes --verify-tag
+          fi
+          gh release upload "$TAG" release-assets/* --clobber
+
+      - name: Publish npm package
+        run: npm publish --provenance --access public
