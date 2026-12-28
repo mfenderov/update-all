@@ -189,11 +189,23 @@ func runStep(ctx context.Context, emit Emit, step Step) (Result, *int) {
 	if ctx.Err() != nil {
 		return cancelled(), nil
 	}
-	status := classify(exitCode(err), writer.outputString(), step.OKCodes, step.OKPatterns)
+	code, exit := stepExit(err, cmd.ProcessState)
+	status := classify(code, writer.outputString(), step.OKCodes, step.OKPatterns)
 	if status == StatusFailed {
-		return Result{Status: StatusFailed, Note: errorNote(err)}, exitCodePointer(err)
+		return Result{Status: StatusFailed, Note: errorNote(err)}, exit
 	}
 	return Result{Status: status}, nil
+}
+
+// stepExit resolves the process exit code. When WaitDelay expires after the
+// process exited but a child still holds the output pipes, cmd.Run returns
+// exec.ErrWaitDelay; the process state still carries the real exit code.
+func stepExit(err error, state *os.ProcessState) (int, *int) {
+	if errors.Is(err, exec.ErrWaitDelay) && state != nil {
+		code := state.ExitCode()
+		return code, &code
+	}
+	return exitCode(err), exitCodePointer(err)
 }
 
 func newCommand(ctx context.Context, step Step) *exec.Cmd {

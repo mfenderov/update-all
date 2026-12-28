@@ -265,6 +265,9 @@ type testRunEvent struct {
 	OK         *bool           `json:"ok"`
 	Failed     []string        `json:"failed"`
 	Skipped    []string        `json:"skipped"`
+	Ran        *int            `json:"ran"`
+	Cancelled  *bool           `json:"cancelled"`
+	Version    string          `json:"version"`
 	raw        map[string]any
 }
 
@@ -366,11 +369,32 @@ func writeScriptStub(t *testing.T, env *cliTestEnv, name, body string) {
 	}
 }
 
-func runJSONEventsForTest(t *testing.T, ctx context.Context, chosen []updater.Section) ([]testRunEvent, int) {
+func runJSONEventsForTest(t *testing.T, ctx context.Context, version string, chosen []updater.Section) ([]testRunEvent, int) {
 	t.Helper()
 	var buf bytes.Buffer
-	code := runJSON(ctx, chosen, &buf)
+	code := runJSON(ctx, version, chosen, &buf)
 	return parseRunEvents(t, buf.String()), code
+}
+
+func assertSummaryMetadata(t *testing.T, summary testRunEvent, version string, ran int, cancelled bool) {
+	t.Helper()
+	if summary.Ran == nil || *summary.Ran != ran {
+		t.Fatalf("summary ran = %v, want %d", summary.Ran, ran)
+	}
+	if summary.Cancelled == nil || *summary.Cancelled != cancelled {
+		t.Fatalf("summary cancelled = %v, want %v", summary.Cancelled, cancelled)
+	}
+	if summary.DurationMS == nil || *summary.DurationMS < 0 {
+		t.Fatalf("summary duration_ms = %v, want non-negative number", summary.DurationMS)
+	}
+	if summary.Version != version {
+		t.Fatalf("summary version = %q, want %q", summary.Version, version)
+	}
+	for _, key := range []string{"ran", "cancelled", "duration_ms", "version"} {
+		if _, ok := summary.raw[key]; !ok {
+			t.Fatalf("summary missing %q: %v", key, summary.raw)
+		}
+	}
 }
 
 func TestRunUsageErrors(t *testing.T) {
@@ -419,6 +443,7 @@ func TestRunJSONEventsSuccess(t *testing.T) {
 	}
 	assertJSONStrings(t, summary, "failed", []string{})
 	assertJSONStrings(t, summary, "skipped", []string{})
+	assertSummaryMetadata(t, summary, currentVersion(), 2, false)
 
 	results := eventsByType(events, "section_result")
 	if len(results) != 2 || results[0].ID != "brew" || results[1].ID != "npm" {
@@ -518,6 +543,7 @@ sections:
 	}
 	assertJSONStrings(t, summary, "failed", []string{"failing"})
 	assertJSONStrings(t, summary, "skipped", []string{})
+	assertSummaryMetadata(t, summary, currentVersion(), 1, false)
 	lines := eventsByType(events, "line")
 	if len(lines) == 0 || lines[0].ID != "failing" || lines[0].Line != "boom" {
 		t.Fatalf("line events = %+v, want failing boom", lines)
@@ -527,9 +553,10 @@ sections:
 func TestRunJSONFailureMetadataOmitted(t *testing.T) {
 	negative := -1
 	cases := []struct {
-		name     string
-		result   updater.Result
-		wantStep *testFailedStep
+		name          string
+		result        updater.Result
+		wantStep      *testFailedStep
+		wantCancelled bool
 	}{
 		{
 			name:     "nil exit code",
@@ -542,13 +569,14 @@ func TestRunJSONFailureMetadataOmitted(t *testing.T) {
 			wantStep: &testFailedStep{Index: 2, Command: "sig cmd"},
 		},
 		{
-			name:   "no failure metadata",
-			result: updater.Result{Status: updater.StatusFailed, Note: "cancelled"},
+			name:          "no failure metadata",
+			result:        updater.Result{Status: updater.StatusFailed, Note: "cancelled"},
+			wantCancelled: true,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			events, code := runJSONEventsForTest(t, context.Background(), []updater.Section{
+			events, code := runJSONEventsForTest(t, context.Background(), "v-test", []updater.Section{
 				fakeSection("sec", true, tc.result),
 			})
 			if code != 1 {
@@ -589,6 +617,7 @@ func TestRunJSONFailureMetadataOmitted(t *testing.T) {
 			}
 			assertJSONStrings(t, summary, "failed", []string{"sec"})
 			assertJSONStrings(t, summary, "skipped", []string{})
+			assertSummaryMetadata(t, summary, "v-test", 1, tc.wantCancelled)
 		})
 	}
 }
@@ -604,7 +633,7 @@ func TestRunJSONSudoSkip(t *testing.T) {
 	}
 	brew := fakeSection("brew", true, updater.Result{Status: updater.StatusOK}, "brew output")
 
-	events, code := runJSONEventsForTest(t, context.Background(), []updater.Section{brew, apt})
+	events, code := runJSONEventsForTest(t, context.Background(), "v-test", []updater.Section{brew, apt})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
@@ -642,6 +671,7 @@ func TestRunJSONSudoSkip(t *testing.T) {
 	}
 	assertJSONStrings(t, summary, "failed", []string{})
 	assertJSONStrings(t, summary, "skipped", []string{"apt"})
+	assertSummaryMetadata(t, summary, "v-test", 1, false)
 }
 
 func TestRunJSONCancellation(t *testing.T) {
@@ -654,7 +684,7 @@ func TestRunJSONCancellation(t *testing.T) {
 			ran = true
 			return updater.Result{Status: updater.StatusOK}
 		}
-		events, code := runJSONEventsForTest(t, ctx, []updater.Section{sec})
+		events, code := runJSONEventsForTest(t, ctx, "v-test", []updater.Section{sec})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -677,6 +707,7 @@ func TestRunJSONCancellation(t *testing.T) {
 		}
 		assertJSONStrings(t, summary, "failed", []string{})
 		assertJSONStrings(t, summary, "skipped", []string{"brew"})
+		assertSummaryMetadata(t, summary, "v-test", 0, true)
 	})
 
 	t.Run("between sections", func(t *testing.T) {
@@ -693,7 +724,7 @@ func TestRunJSONCancellation(t *testing.T) {
 			secondRan = true
 			return updater.Result{Status: updater.StatusOK}
 		}
-		events, code := runJSONEventsForTest(t, ctx, []updater.Section{first, second})
+		events, code := runJSONEventsForTest(t, ctx, "v-test", []updater.Section{first, second})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -719,6 +750,7 @@ func TestRunJSONCancellation(t *testing.T) {
 		}
 		assertJSONStrings(t, summary, "failed", []string{})
 		assertJSONStrings(t, summary, "skipped", []string{"npm"})
+		assertSummaryMetadata(t, summary, "v-test", 1, true)
 	})
 
 	t.Run("during section", func(t *testing.T) {
@@ -735,7 +767,7 @@ func TestRunJSONCancellation(t *testing.T) {
 			secondRan = true
 			return updater.Result{Status: updater.StatusOK}
 		}
-		events, code := runJSONEventsForTest(t, ctx, []updater.Section{first, second})
+		events, code := runJSONEventsForTest(t, ctx, "v-test", []updater.Section{first, second})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -764,7 +796,30 @@ func TestRunJSONCancellation(t *testing.T) {
 		}
 		assertJSONStrings(t, summary, "failed", []string{"brew"})
 		assertJSONStrings(t, summary, "skipped", []string{"npm"})
+		assertSummaryMetadata(t, summary, "v-test", 1, true)
 	})
+}
+
+func TestRunJSONZeroSectionsSummary(t *testing.T) {
+	var buf bytes.Buffer
+	code := runJSON(context.Background(), "vX", nil, &buf)
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; output:\n%s", code, buf.String())
+	}
+	events := parseRunEvents(t, buf.String())
+	if len(events) != 1 {
+		t.Fatalf("events = %+v, want only the summary", events)
+	}
+	summary := events[0]
+	if summary.Type != "summary" {
+		t.Fatalf("event type = %q, want summary", summary.Type)
+	}
+	if summary.OK == nil || !*summary.OK {
+		t.Fatalf("summary ok = %v, want true", summary.OK)
+	}
+	assertSummaryMetadata(t, summary, "vX", 0, false)
+	assertJSONStrings(t, summary, "failed", []string{})
+	assertJSONStrings(t, summary, "skipped", []string{})
 }
 
 func TestRunTextExplicitSelectionAndOrder(t *testing.T) {

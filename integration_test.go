@@ -651,6 +651,7 @@ func TestIntegrationRunJSONAndFlagsAfterPositional(t *testing.T) {
 	}
 	assertJSONStrings(t, summary, "failed", []string{})
 	assertJSONStrings(t, summary, "skipped", []string{})
+	assertSummaryMetadata(t, summary, "v9.9.9", 1, false)
 
 	stdout, stderr, code = env.run(t, "run", "brew", "--json")
 	if code != 0 || stderr != "" {
@@ -661,6 +662,53 @@ func TestIntegrationRunJSONAndFlagsAfterPositional(t *testing.T) {
 		t.Fatalf("run brew --json first event = %+v, want section_start brew", events[0])
 	}
 	assertNotContains(t, stdout, "━━━")
+}
+
+func TestIntegrationRunFailureDiagnosticsTextAndJSON(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "failtool", "exit 3")
+	env.writeConfig(t, `version: 1
+sections:
+  - id: failing
+    require: failtool
+    steps:
+      - run: failtool first
+      - run: failtool second
+`)
+
+	stdout, stderr, code := env.run(t, "run", "failing")
+	if code != 1 || stderr != "" {
+		t.Fatalf("run failing: code = %d, stderr = %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	assertContains(t, stdout, "update-all v9.9.9\n")
+	assertContains(t, stdout, `✗ failing failed at step 1 "failtool first" (exit 3)`)
+	assertNotContains(t, stdout, "exit status 3")
+	assertContains(t, stdout, "ok 0  current 0  skipped 0  failed 1  elapsed ")
+	assertContains(t, stdout, "Failed sections: failing")
+	assertNotContains(t, stdout, "All sections passed")
+
+	stdout, stderr, code = env.run(t, "run", "--json", "failing")
+	if code != 1 || stderr != "" {
+		t.Fatalf("run --json failing: code = %d, stderr = %q\nstdout:\n%s", code, stderr, stdout)
+	}
+	events := parseRunEvents(t, stdout)
+	results := eventsByType(events, "section_result")
+	if len(results) != 1 || results[0].Status != "failed" {
+		t.Fatalf("section results = %+v, want one failed result", results)
+	}
+	if results[0].ExitCode == nil || *results[0].ExitCode != 3 {
+		t.Fatalf("section result exit_code = %v, want 3", results[0].ExitCode)
+	}
+	if results[0].FailedStep == nil || results[0].FailedStep.Index != 0 || results[0].FailedStep.Command != "failtool first" {
+		t.Fatalf("section result failed_step = %+v, want index 0 failtool first", results[0].FailedStep)
+	}
+	summary := lastEvent(t, events, "summary")
+	if summary.OK == nil || *summary.OK {
+		t.Fatalf("summary ok = %v, want false", summary.OK)
+	}
+	assertJSONStrings(t, summary, "failed", []string{"failing"})
+	assertJSONStrings(t, summary, "skipped", []string{})
+	assertSummaryMetadata(t, summary, "v9.9.9", 1, false)
 }
 
 func TestIntegrationRunSelectionErrors(t *testing.T) {
@@ -801,7 +849,9 @@ func TestIntegrationRunSudoSkipText(t *testing.T) {
 	}
 	assertContains(t, stdout, "update-all v9.9.9\n")
 	assertContains(t, stdout, "– apt skipped: needs sudo (no terminal)")
-	assertContains(t, stdout, "All sections passed ✓")
+	assertContains(t, stdout, "ok 0  current 0  skipped 1  failed 0  elapsed ")
+	assertContains(t, stdout, "No sections ran.")
+	assertNotContains(t, stdout, "All sections passed")
 	assertNotContains(t, stdout, "━━━ apt ━━━")
 	log := env.log(t)
 	assertContains(t, log, "sudo -n -v")

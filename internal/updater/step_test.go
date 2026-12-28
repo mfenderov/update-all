@@ -489,6 +489,28 @@ func TestLineWriterConcurrentWriteAndFlush(t *testing.T) {
 	}
 }
 
+func TestRunStepsWaitDelayExitZeroIsSuccess(t *testing.T) {
+	t.Parallel()
+	res := RunSteps(context.Background(), func(string) {}, Step{Shell: "sleep 3 & exit 0"})
+	if res.Status != StatusOK {
+		t.Fatalf("status = %v, want OK; result = %+v", res.Status, res)
+	}
+	if res.Note != "" || res.Failure != nil {
+		t.Fatalf("result = %+v, want OK with no note or failure metadata", res)
+	}
+}
+
+func TestRunStepsWaitDelayNonZeroIsFailedWithExitCode(t *testing.T) {
+	t.Parallel()
+	res := RunSteps(context.Background(), func(string) {}, Step{Shell: "sleep 3 & exit 4"})
+	if res.Status != StatusFailed || res.Failure == nil {
+		t.Fatalf("result = %+v, want Failed with failure metadata", res)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 4 {
+		t.Fatalf("failure exit code = %v, want 4", res.Failure.ExitCode)
+	}
+}
+
 func waitForStepTestPID(t *testing.T, path string) int {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)

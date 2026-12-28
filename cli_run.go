@@ -48,10 +48,14 @@ type sectionResult struct {
 
 // summaryEvent is the final NDJSON event of a run.
 type summaryEvent struct {
-	Type    string   `json:"type"`
-	OK      bool     `json:"ok"`
-	Failed  []string `json:"failed"`
-	Skipped []string `json:"skipped"`
+	Type       string   `json:"type"`
+	OK         bool     `json:"ok"`
+	Failed     []string `json:"failed"`
+	Skipped    []string `json:"skipped"`
+	Ran        int      `json:"ran"`
+	Cancelled  bool     `json:"cancelled"`
+	DurationMS int64    `json:"duration_ms"`
+	Version    string   `json:"version"`
 }
 
 // runRun implements the run subcommand: plain or NDJSON output for the
@@ -86,7 +90,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if asJSON {
-		return runJSON(ctx, chosen, stdout)
+		return runJSON(ctx, currentVersion(), chosen, stdout)
 	}
 	return runPlainChosen(ctx, currentVersion(), chosen, stdout)
 }
@@ -196,11 +200,13 @@ func invalidSelectionError(details []selectionDetail) cliError {
 
 // runJSON runs chosen sections sequentially and writes NDJSON events to out.
 // It returns 1 when any section failed or the run was cancelled.
-func runJSON(ctx context.Context, chosen []updater.Section, out io.Writer) int {
+func runJSON(ctx context.Context, version string, chosen []updater.Section, out io.Writer) int {
+	started := time.Now()
 	encoder := json.NewEncoder(out)
 	sudoSkipped := sudoSkippedSections(ctx, chosen)
 	failed := []string{}
 	skipped := []string{}
+	ran := 0
 	cancelled := false
 	for _, sec := range chosen {
 		if ctx.Err() != nil {
@@ -214,6 +220,7 @@ func runJSON(ctx context.Context, chosen []updater.Section, out io.Writer) int {
 			skipped = append(skipped, sec.ID)
 			continue
 		}
+		ran++
 		_ = encoder.Encode(sectionStart{Type: "section_start", ID: sec.ID, Label: sec.Label})
 		start := time.Now()
 		res := updater.RunOne(ctx, sec, func(line string) {
@@ -231,7 +238,17 @@ func runJSON(ctx context.Context, chosen []updater.Section, out io.Writer) int {
 		}
 	}
 	ok := len(failed) == 0 && !cancelled
-	_ = encoder.Encode(summaryEvent{Type: "summary", OK: ok, Failed: failed, Skipped: skipped})
+	summary := summaryEvent{
+		Type:       "summary",
+		OK:         ok,
+		Failed:     failed,
+		Skipped:    skipped,
+		Ran:        ran,
+		Cancelled:  cancelled,
+		DurationMS: time.Since(started).Milliseconds(),
+		Version:    version,
+	}
+	_ = encoder.Encode(summary)
 	if ok {
 		return 0
 	}
