@@ -319,23 +319,23 @@ Bare `update-all` in plain mode and `update-all run` without `--json` use the
 same text format.
 
 - The first line is `update-all <version>`.
-- Styling depends on stdout. Styled output is used only when stdout is a
-  terminal, `TERM` is set and not `dumb`, and `NO_COLOR` is empty. Styled
-  output has bold `━━━ [i/n] <label> ━━━` section headers (index over chosen
-  sections), child output lines prefixed with `  │ `, a green `✓`, a red `✗`,
-  dim skipped lines, dim footer counts, and a green `All sections passed ✓`.
-  With `NO_COLOR` set, the TTY layout still includes `[i/n]` and the `  │ `
-  prefix but no ANSI styling. When output is piped or not a terminal, output
-  keeps the plain format: `━━━ <label> ━━━` headers, unprefixed child lines,
-  and no ANSI codes.
+- Output layout depends on stdout. TTY layout is used only when stdout is a
+  terminal and `TERM` is set and not `dumb`: `━━━ [i/n] <label> ━━━` section
+  headers (index over chosen sections) and child output lines prefixed with
+  `  │ `. When output is piped or not a terminal, layout keeps the plain
+  format: `━━━ <label> ━━━` headers and unprefixed child lines.
+- ANSI styling is added only when `NO_COLOR` is empty in addition to TTY
+  layout: bold section headers, a green `✓`, a red `✗`, dim skipped lines, dim
+  footer counts, and a green `All sections passed ✓`. With `NO_COLOR` set, TTY
+  output keeps `[i/n]` and the `  │ ` prefix but has no ANSI styling.
 - Section result lines are `✓ <label> ok (<duration>)`,
   `✓ <label> already current`, `– <label> skipped[: <note>]`, or a failure
   line. Durations format as `<ms>ms` below one second, `<s>s` with one decimal
   below one minute, or `XmYYs`.
 - A failed section with step metadata prints
-  `✗ <label> failed at step <i/n> "<command>" (exit <code>)`. When the step did
+  `✗ <label> failed at step <i> "<command>" (exit <code>)`. When the step did
   not exit with a code, the note is appended:
-  `✗ <label> failed at step <i/n> "<command>": <note>`. Without step metadata
+  `✗ <label> failed at step <i> "<command>": <note>`. Without step metadata
   it prints `✗ <label> failed[: <note>]`.
 - A sudo skip prints `– <label> skipped: needs sudo (no terminal)` and does
   not fail the run.
