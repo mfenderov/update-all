@@ -595,3 +595,77 @@ func TestBuildSpecSectionInteractiveWithoutEnv(t *testing.T) {
 		t.Fatalf("Interactive() Env = %q, want nil (inherit environment)", cmd.Env)
 	}
 }
+
+func embeddedSpecByID(t *testing.T, id string) SectionSpec {
+	t.Helper()
+	for _, spec := range decodeBuiltinDoc().Sections {
+		if spec.ID == id {
+			return spec
+		}
+	}
+	t.Fatalf("embedded spec %q not found", id)
+	return SectionSpec{}
+}
+
+func TestEffectiveBuiltinSection(t *testing.T) {
+	newStubEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	t.Run("no override uses embedded spec", func(t *testing.T) {
+		embedded := embeddedSpecByID(t, "brew")
+		sec := effectiveBuiltinSection(embedded, nil)
+		if sec.Source != SourceBuiltin || sec.Editable || sec.EditBlock != "" ||
+			sec.Require != "brew" ||
+			!slices.Equal(sec.Steps, []string{"brew update", "brew upgrade", "brew cleanup"}) {
+			t.Fatalf("brew section = Source %q Editable %v EditBlock %q Require %q Steps %q",
+				sec.Source, sec.Editable, sec.EditBlock, sec.Require, sec.Steps)
+		}
+	})
+
+	t.Run("toggle-only uses embedded spec", func(t *testing.T) {
+		disabled := false
+		embedded := embeddedSpecByID(t, "brew")
+		override := SectionSpec{ID: "brew", Enabled: &disabled}
+		sec := effectiveBuiltinSection(embedded, &override)
+		if sec.Source != SourceBuiltin || sec.Editable || sec.EditBlock != "" ||
+			sec.Require != "brew" ||
+			!slices.Equal(sec.Steps, []string{"brew update", "brew upgrade", "brew cleanup"}) {
+			t.Fatalf("brew toggle section = Source %q Editable %v EditBlock %q Require %q Steps %q",
+				sec.Source, sec.Editable, sec.EditBlock, sec.Require, sec.Steps)
+		}
+	})
+
+	t.Run("special reference resolves Go constructor", func(t *testing.T) {
+		enabled := true
+		embedded := embeddedSpecByID(t, "claude")
+		override := SectionSpec{ID: "claude", Special: "claude", Enabled: &enabled}
+		sec := effectiveBuiltinSection(embedded, &override)
+		if sec.Source != SourceBuiltin || sec.Run == nil || sec.Interactive != nil ||
+			!slices.Equal(sec.Platform, []string{"linux", "darwin"}) ||
+			len(sec.Steps) != 0 || sec.Require != "" || sec.Sudo ||
+			sec.Editable || sec.EditBlock != "" {
+			t.Fatalf("claude special section = Source %q Run nil %v Interactive %v Platform %q Steps %q Require %q Sudo %v Editable %v EditBlock %q",
+				sec.Source, sec.Run == nil, sec.Interactive != nil, sec.Platform,
+				sec.Steps, sec.Require, sec.Sudo, sec.Editable, sec.EditBlock)
+		}
+	})
+
+	t.Run("declarative override replaces special", func(t *testing.T) {
+		embedded := embeddedSpecByID(t, "claude")
+		override := SectionSpec{
+			ID:      "claude",
+			Require: "claude",
+			Steps:   []StepSpec{{Run: "claude custom update"}},
+		}
+		sec := effectiveBuiltinSection(embedded, &override)
+		if sec.Source != SourceBuiltin || sec.Run == nil || sec.Interactive != nil ||
+			sec.Require != "claude" || sec.Label != "claude" ||
+			!slices.Equal(sec.Steps, []string{"claude custom update"}) ||
+			!slices.Equal(sec.Platform, []string{"linux", "darwin"}) ||
+			sec.Sudo || sec.Editable || sec.EditBlock != "" {
+			t.Fatalf("claude override = Source %q Run nil %v Interactive %v Require %q Label %q Steps %q Platform %q Sudo %v Editable %v EditBlock %q",
+				sec.Source, sec.Run == nil, sec.Interactive != nil, sec.Require, sec.Label,
+				sec.Steps, sec.Platform, sec.Sudo, sec.Editable, sec.EditBlock)
+		}
+	})
+}

@@ -18,14 +18,38 @@ import (
 //go:embed builtin.yaml
 var builtinYAML []byte
 
-// builtinSections returns the non-OS built-in sections in canonical order.
-func builtinSections() []Section {
+// embeddedNonOSSpecs returns the non-OS embedded built-in specs in canonical
+// order.
+func embeddedNonOSSpecs() []SectionSpec {
 	doc := decodeBuiltinDoc()
-	sections := make([]Section, 0, len(doc.Sections))
+	specs := make([]SectionSpec, 0, len(doc.Sections))
 	for _, spec := range doc.Sections {
 		if !spec.OS {
-			sections = append(sections, builtinSection(spec))
+			specs = append(specs, spec)
 		}
+	}
+	return specs
+}
+
+// embeddedOSSpecs returns the OS embedded built-in specs for goos in
+// canonical order.
+func embeddedOSSpecs(goos string) []SectionSpec {
+	doc := decodeBuiltinDoc()
+	var specs []SectionSpec
+	for _, spec := range doc.Sections {
+		if spec.OS && slices.Contains(sectionPlatform(spec.Platform), goos) {
+			specs = append(specs, spec)
+		}
+	}
+	return specs
+}
+
+// builtinSections returns the non-OS built-in sections in canonical order.
+func builtinSections() []Section {
+	specs := embeddedNonOSSpecs()
+	sections := make([]Section, 0, len(specs))
+	for _, spec := range specs {
+		sections = append(sections, builtinSection(spec))
 	}
 	return sections
 }
@@ -33,12 +57,9 @@ func builtinSections() []Section {
 // builtinOSSections returns the OS built-in sections for goos in canonical
 // order.
 func builtinOSSections(goos string) []Section {
-	doc := decodeBuiltinDoc()
-	var sections []Section
-	for _, spec := range doc.Sections {
-		if !spec.OS || !slices.Contains(sectionPlatform(spec.Platform), goos) {
-			continue
-		}
+	specs := embeddedOSSpecs(goos)
+	sections := make([]Section, 0, len(specs))
+	for _, spec := range specs {
 		sections = append(sections, buildSpecSection(spec, SourceBuiltin, false))
 	}
 	return sections
@@ -63,6 +84,29 @@ func builtinSection(spec SectionSpec) Section {
 		return specialSection(spec)
 	}
 	return buildSpecSection(spec, SourceBuiltin, false)
+}
+
+// effectiveBuiltinSection resolves the effective section for an embedded
+// built-in spec with an optional user override. Toggle-only overrides keep
+// the embedded definition, special references use the Go constructor, and
+// declarative overrides replace the built-in body while staying built-in.
+func effectiveBuiltinSection(embedded SectionSpec, override *SectionSpec) Section {
+	switch {
+	case override == nil:
+		return builtinSection(embedded)
+	case override.Special != "":
+		return specialSection(embedded)
+	case isToggleOnly(*override):
+		return builtinSection(embedded)
+	default:
+		return buildSpecSection(*override, SourceBuiltin, false)
+	}
+}
+
+// isDeclarativeOverride reports whether spec replaces a built-in with a full
+// declarative body. Validation rejects other override shapes before loading.
+func isDeclarativeOverride(spec SectionSpec) bool {
+	return spec.Special == "" && !isToggleOnly(spec)
 }
 
 func specialSection(spec SectionSpec) Section {
