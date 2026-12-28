@@ -31,13 +31,25 @@ func embeddedNonOSSpecs() []SectionSpec {
 	return specs
 }
 
-// embeddedOSSpecs returns the OS embedded built-in specs for goos in
-// canonical order.
-func embeddedOSSpecs(goos string) []SectionSpec {
+// embeddedAllOSSpecs returns every OS embedded built-in spec in canonical
+// order.
+func embeddedAllOSSpecs() []SectionSpec {
 	doc := decodeBuiltinDoc()
 	var specs []SectionSpec
 	for _, spec := range doc.Sections {
-		if spec.OS && slices.Contains(sectionPlatform(spec.Platform), goos) {
+		if spec.OS {
+			specs = append(specs, spec)
+		}
+	}
+	return specs
+}
+
+// embeddedOSSpecs returns the OS embedded built-in specs for goos in
+// canonical order.
+func embeddedOSSpecs(goos string) []SectionSpec {
+	var specs []SectionSpec
+	for _, spec := range embeddedAllOSSpecs() {
+		if slices.Contains(sectionPlatform(spec.Platform), goos) {
 			specs = append(specs, spec)
 		}
 	}
@@ -99,7 +111,11 @@ func effectiveBuiltinSection(embedded SectionSpec, override *SectionSpec) Sectio
 	case isToggleOnly(*override):
 		return builtinSection(embedded)
 	default:
-		return buildSpecSection(*override, SourceBuiltin, false)
+		spec := *override
+		if spec.Platform == nil {
+			spec.Platform = embedded.Platform
+		}
+		return buildSpecSection(spec, SourceBuiltin, false)
 	}
 }
 

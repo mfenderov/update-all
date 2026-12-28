@@ -749,8 +749,149 @@ sections:
 		release.Section.Interactive == nil || release.Section.Run != nil ||
 		!slices.Equal(release.Section.Steps, []string{"custom-upgrade"}) ||
 		release.Section.Require != "" || release.Section.Sudo ||
-		!slices.Equal(release.Section.Platform, []string{"linux", "darwin"}) ||
+		!slices.Equal(release.Section.Platform, []string{"linux"}) ||
 		release.Section.Source != SourceBuiltin || release.Section.Editable || release.Section.EditBlock != "" {
 		t.Fatalf("release-upgrade entry = %+v", release)
+	}
+}
+
+func TestOSOverridePlatformInheritance(t *testing.T) {
+	newStubEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	path := writeConfigFile(t, `version: 1
+sections:
+  - id: release-upgrade
+    steps:
+      - run: custom-upgrade
+`)
+	linuxEntries, err := catalogFor("linux", path)
+	if err != nil {
+		t.Fatalf("catalogFor(linux) error = %v", err)
+	}
+	linuxRelease := entryByID(t, linuxEntries, "release-upgrade")
+	if linuxRelease.Disabled || linuxRelease.OtherPlatform || !linuxRelease.Available || linuxRelease.Reason != "" ||
+		!slices.Equal(linuxRelease.Section.Platform, []string{"linux"}) ||
+		!slices.Equal(linuxRelease.Section.Steps, []string{"custom-upgrade"}) {
+		t.Fatalf("linux release-upgrade entry = Disabled %v OtherPlatform %v Available %v Reason %q Platform %q Steps %q",
+			linuxRelease.Disabled, linuxRelease.OtherPlatform, linuxRelease.Available, linuxRelease.Reason,
+			linuxRelease.Section.Platform, linuxRelease.Section.Steps)
+	}
+
+	darwinEntries, err := catalogFor("darwin", path)
+	if err != nil {
+		t.Fatalf("catalogFor(darwin) error = %v", err)
+	}
+	darwinRelease := entryByID(t, darwinEntries, "release-upgrade")
+	if darwinRelease.Disabled || !darwinRelease.OtherPlatform || darwinRelease.Available ||
+		darwinRelease.Reason != "platform [linux] does not include darwin" ||
+		!slices.Equal(darwinRelease.Section.Platform, []string{"linux"}) ||
+		!slices.Equal(darwinRelease.Section.Steps, []string{"custom-upgrade"}) ||
+		darwinRelease.Section.Source != SourceBuiltin {
+		t.Fatalf("darwin release-upgrade entry = Disabled %v OtherPlatform %v Available %v Reason %q Platform %q Steps %q Source %q",
+			darwinRelease.Disabled, darwinRelease.OtherPlatform, darwinRelease.Available, darwinRelease.Reason,
+			darwinRelease.Section.Platform, darwinRelease.Section.Steps, darwinRelease.Section.Source)
+	}
+
+	linuxSections, err := loadFor("linux", path)
+	if err != nil {
+		t.Fatalf("loadFor(linux) error = %v", err)
+	}
+	if !slices.Contains(ids(linuxSections), "release-upgrade") {
+		t.Fatalf("loadFor(linux) IDs = %q, want release-upgrade included", ids(linuxSections))
+	}
+	darwinSections, err := loadFor("darwin", path)
+	if err != nil {
+		t.Fatalf("loadFor(darwin) error = %v", err)
+	}
+	if slices.Contains(ids(darwinSections), "release-upgrade") {
+		t.Fatalf("loadFor(darwin) IDs = %q, want release-upgrade excluded", ids(darwinSections))
+	}
+}
+
+func TestOSOverrideExplicitPlatform(t *testing.T) {
+	env := newStubEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	env.installStub(t, "apt", "")
+
+	path := writeConfigFile(t, `version: 1
+sections:
+  - id: apt
+    platform: [darwin]
+    require: apt
+    sudo: true
+    steps:
+      - run: sudo apt update --custom
+  - id: zeta
+    steps:
+      - run: zeta update
+`)
+	linuxSections, err := loadFor("linux", path)
+	if err != nil {
+		t.Fatalf("loadFor(linux) error = %v", err)
+	}
+	wantLinuxLoad := append(slices.Clone(builtinYAMLNonOSIDs), "zeta", "release-upgrade")
+	if got := ids(linuxSections); !slices.Equal(got, wantLinuxLoad) {
+		t.Fatalf("loadFor(linux) IDs = %q, want %q", got, wantLinuxLoad)
+	}
+	if slices.Contains(ids(linuxSections), "apt") {
+		t.Fatalf("loadFor(linux) IDs = %q, want apt excluded by override platform", ids(linuxSections))
+	}
+
+	linuxEntries, err := catalogFor("linux", path)
+	if err != nil {
+		t.Fatalf("catalogFor(linux) error = %v", err)
+	}
+	wantLinuxCatalog := append(slices.Clone(builtinYAMLNonOSIDs), "zeta", "release-upgrade", "apt", "softwareupdate", "mas")
+	gotLinuxCatalog := make([]string, 0, len(linuxEntries))
+	for _, entry := range linuxEntries {
+		gotLinuxCatalog = append(gotLinuxCatalog, entry.Section.ID)
+	}
+	if !slices.Equal(gotLinuxCatalog, wantLinuxCatalog) {
+		t.Fatalf("catalogFor(linux) IDs = %q, want %q", gotLinuxCatalog, wantLinuxCatalog)
+	}
+	linuxApt := entryByID(t, linuxEntries, "apt")
+	if linuxApt.Disabled || !linuxApt.OtherPlatform || linuxApt.Available ||
+		linuxApt.Reason != "platform [darwin] does not include linux" ||
+		!slices.Equal(linuxApt.Section.Platform, []string{"darwin"}) ||
+		!slices.Equal(linuxApt.Section.Steps, []string{"sudo apt update --custom"}) {
+		t.Fatalf("linux apt entry = Disabled %v OtherPlatform %v Available %v Reason %q Platform %q Steps %q",
+			linuxApt.Disabled, linuxApt.OtherPlatform, linuxApt.Available, linuxApt.Reason,
+			linuxApt.Section.Platform, linuxApt.Section.Steps)
+	}
+
+	darwinSections, err := loadFor("darwin", path)
+	if err != nil {
+		t.Fatalf("loadFor(darwin) error = %v", err)
+	}
+	wantDarwinLoad := append(slices.Clone(builtinYAMLNonOSIDs), "zeta", "apt", "softwareupdate", "mas")
+	if got := ids(darwinSections); !slices.Equal(got, wantDarwinLoad) {
+		t.Fatalf("loadFor(darwin) IDs = %q, want %q", got, wantDarwinLoad)
+	}
+	aptSec := sectionByID(t, darwinSections, "apt")
+	if aptSec.Source != SourceBuiltin || !aptSec.Sudo || aptSec.Require != "apt" ||
+		!slices.Equal(aptSec.Platform, []string{"darwin"}) ||
+		!slices.Equal(aptSec.Steps, []string{"sudo apt update --custom"}) {
+		t.Fatalf("darwin apt section = Source %q Sudo %v Require %q Platform %q Steps %q",
+			aptSec.Source, aptSec.Sudo, aptSec.Require, aptSec.Platform, aptSec.Steps)
+	}
+
+	darwinEntries, err := catalogFor("darwin", path)
+	if err != nil {
+		t.Fatalf("catalogFor(darwin) error = %v", err)
+	}
+	wantDarwinCatalog := append(slices.Clone(builtinYAMLNonOSIDs), "zeta", "apt", "softwareupdate", "mas", "release-upgrade")
+	gotDarwinCatalog := make([]string, 0, len(darwinEntries))
+	for _, entry := range darwinEntries {
+		gotDarwinCatalog = append(gotDarwinCatalog, entry.Section.ID)
+	}
+	if !slices.Equal(gotDarwinCatalog, wantDarwinCatalog) {
+		t.Fatalf("catalogFor(darwin) IDs = %q, want %q", gotDarwinCatalog, wantDarwinCatalog)
+	}
+	darwinApt := entryByID(t, darwinEntries, "apt")
+	if darwinApt.Disabled || darwinApt.OtherPlatform || !darwinApt.Available || darwinApt.Reason != "" ||
+		!slices.Equal(darwinApt.Section.Steps, []string{"sudo apt update --custom"}) {
+		t.Fatalf("darwin apt entry = Disabled %v OtherPlatform %v Available %v Reason %q Steps %q",
+			darwinApt.Disabled, darwinApt.OtherPlatform, darwinApt.Available, darwinApt.Reason, darwinApt.Section.Steps)
 	}
 }

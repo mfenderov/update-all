@@ -668,4 +668,26 @@ func TestEffectiveBuiltinSection(t *testing.T) {
 				sec.Steps, sec.Platform, sec.Sudo, sec.Editable, sec.EditBlock)
 		}
 	})
+
+	t.Run("declarative override inherits OS embedded platform", func(t *testing.T) {
+		embedded := embeddedSpecByID(t, "mas")
+		override := SectionSpec{ID: "mas", Steps: []StepSpec{{Run: "mas custom"}}}
+		sec := effectiveBuiltinSection(embedded, &override)
+		if !slices.Equal(sec.Platform, []string{"darwin"}) {
+			t.Fatalf("mas override Platform = %q, want [darwin]", sec.Platform)
+		}
+	})
+
+	t.Run("declarative override explicit platform wins", func(t *testing.T) {
+		embedded := embeddedSpecByID(t, "apt")
+		override := SectionSpec{
+			ID:       "apt",
+			Platform: []string{"darwin"},
+			Steps:    []StepSpec{{Run: "apt custom"}},
+		}
+		sec := effectiveBuiltinSection(embedded, &override)
+		if !slices.Equal(sec.Platform, []string{"darwin"}) {
+			t.Fatalf("apt override Platform = %q, want [darwin]", sec.Platform)
+		}
+	})
 }

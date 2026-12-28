@@ -72,14 +72,17 @@ func builtinLoadSections(goos string, user userSections, legacy map[string]bool)
 }
 
 func osLoadSections(goos string, user userSections, legacy map[string]bool) []Section {
-	specs := embeddedOSSpecs(goos)
+	specs := embeddedAllOSSpecs()
 	sections := make([]Section, 0, len(specs))
 	for _, spec := range specs {
 		override := user.override(spec.ID)
 		if sectionDisabled(spec.ID, override, legacy) {
 			continue
 		}
-		sections = append(sections, effectiveBuiltinSection(spec, override))
+		sec := effectiveBuiltinSection(spec, override)
+		if slices.Contains(sec.Platform, goos) {
+			sections = append(sections, sec)
+		}
 	}
 	return sections
 }
@@ -122,11 +125,7 @@ func catalogFor(goos, path string) ([]ListEntry, error) {
 	legacy := disabledSet(doc.Disabled)
 	entries := builtinCatalogEntries(goos, user, legacy)
 	entries = append(entries, customEntries(user.custom, goos)...)
-	entries = append(entries, osCatalogEntries(goos, user, legacy, false, goos)...)
-	for _, platform := range otherPlatforms(goos) {
-		entries = append(entries, osCatalogEntries(platform, user, legacy, true, goos)...)
-	}
-	return entries, nil
+	return append(entries, osCatalogEntries(goos, user, legacy)...), nil
 }
 
 func builtinCatalogEntries(goos string, user userSections, legacy map[string]bool) []ListEntry {
@@ -142,16 +141,22 @@ func builtinCatalogEntries(goos string, user userSections, legacy map[string]boo
 	return entries
 }
 
-func osCatalogEntries(platform string, user userSections, legacy map[string]bool, other bool, goos string) []ListEntry {
-	specs := embeddedOSSpecs(platform)
-	entries := make([]ListEntry, 0, len(specs))
+func osCatalogEntries(goos string, user userSections, legacy map[string]bool) []ListEntry {
+	specs := embeddedAllOSSpecs()
+	var current, other []ListEntry
 	for _, spec := range specs {
 		override := user.override(spec.ID)
 		sec := effectiveBuiltinSection(spec, override)
 		disabled := sectionDisabled(spec.ID, override, legacy)
-		entries = append(entries, newListEntry(sec, disabled, other, goos))
+		isCurrent := slices.Contains(sec.Platform, goos)
+		entry := newListEntry(sec, disabled, !isCurrent, goos)
+		if isCurrent {
+			current = append(current, entry)
+		} else {
+			other = append(other, entry)
+		}
 	}
-	return entries
+	return append(current, other...)
 }
 
 func customEntries(specs []SectionSpec, goos string) []ListEntry {
@@ -179,16 +184,6 @@ func newListEntry(sec Section, disabled, other bool, goos string) ListEntry {
 		}
 	}
 	return entry
-}
-
-func otherPlatforms(goos string) []string {
-	var others []string
-	for _, platform := range configPlatforms {
-		if platform != goos {
-			others = append(others, platform)
-		}
-	}
-	return others
 }
 
 func disabledSet(disabled []string) map[string]bool {
