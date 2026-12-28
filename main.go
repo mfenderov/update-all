@@ -17,22 +17,36 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 {
-		fmt.Fprint(os.Stderr, "update-all takes no arguments\n")
-		os.Exit(2)
+		os.Exit(runCommand(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	os.Exit(runBare())
+}
+
+// runBare runs bare update-all: TUI on a usable terminal, plain mode
+// otherwise. Config failures print to stderr and return exit code 2.
+func runBare() int {
 	updater.EnsureBrewOnPath()
+	store, err := updater.OpenStore()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "update-all: %v\n", err)
+		return 2
+	}
+	sections, err := store.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "update-all: %v\n", err)
+		return 2
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	sections := updater.All()
 	if isTerminalMode(os.Stdin, os.Stdout) {
 		code, err := tui.Run(tui.Options{Version: version, Sections: sections, Context: ctx})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			return 1
 		}
-		os.Exit(code)
+		return code
 	}
-	os.Exit(runPlain(ctx, version, sections, os.Stdout))
+	return runPlain(ctx, version, sections, os.Stdout)
 }
 
 // isTerminalMode reports whether both streams are terminals and TERM names a

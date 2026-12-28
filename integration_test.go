@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,23 +47,26 @@ printf '\n' >> "$STUB_LOG"
 `
 
 // integrationEnv is an isolated run environment: PATH contains only the stub
-// dir, HOME is a temp dir, TERM=dumb (plain mode). Ambient SDKMAN_DIR, ZSH,
-// and OPENCODE_TERMINAL are cleared by omission from the child env.
+// dir, HOME and XDG_CONFIG_HOME are temp dirs, TERM=dumb (plain mode).
+// Ambient SDKMAN_DIR, ZSH, and OPENCODE_TERMINAL are cleared by omission from
+// the child env.
 type integrationEnv struct {
-	binDir  string
-	homeDir string
-	logPath string
+	binDir    string
+	homeDir   string
+	configDir string
+	logPath   string
 }
 
 func newIntegrationEnv(t *testing.T) *integrationEnv {
 	t.Helper()
 	root := t.TempDir()
 	env := &integrationEnv{
-		binDir:  filepath.Join(root, "bin"),
-		homeDir: filepath.Join(root, "home"),
-		logPath: filepath.Join(root, "stub.log"),
+		binDir:    filepath.Join(root, "bin"),
+		homeDir:   filepath.Join(root, "home"),
+		configDir: filepath.Join(root, "config"),
+		logPath:   filepath.Join(root, "stub.log"),
 	}
-	for _, dir := range []string{env.binDir, env.homeDir} {
+	for _, dir := range []string{env.binDir, env.homeDir, env.configDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", dir, err)
 		}
@@ -71,6 +75,21 @@ func newIntegrationEnv(t *testing.T) *integrationEnv {
 		t.Fatalf("create stub log: %v", err)
 	}
 	return env
+}
+
+func (e *integrationEnv) configPath() string {
+	return filepath.Join(e.configDir, "update-all", "config.yaml")
+}
+
+func (e *integrationEnv) writeConfig(t *testing.T, content string) {
+	t.Helper()
+	path := e.configPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
 }
 
 // installStub writes an executable /bin/sh stub (builtins only) that logs
@@ -102,6 +121,7 @@ func (e *integrationEnv) run(t *testing.T, args ...string) (stdout, stderr strin
 	cmd.Env = []string{
 		"PATH=" + e.binDir,
 		"HOME=" + e.homeDir,
+		"XDG_CONFIG_HOME=" + e.configDir,
 		"TERM=dumb",
 		"STUB_LOG=" + e.logPath,
 	}
@@ -217,18 +237,264 @@ func TestIntegrationOSSkipsWithoutPasswordlessSudo(t *testing.T) {
 	assertNotContains(t, stdout, "━━━ apt ━━━")
 }
 
-func TestIntegrationArgsRejected(t *testing.T) {
+func TestIntegrationHelpExit0(t *testing.T) {
 	env := newIntegrationEnv(t)
 	stdout, stderr, code := env.run(t, "--help")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+	for _, want := range []string{"list", "run", "add", "remove", "validate", "help", "Exit codes", "XDG_CONFIG_HOME", `"type":"section_start"`} {
+		assertContains(t, stdout, want)
+	}
+
+	stdout, stderr, code = env.run(t, "help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("help: exit code = %d, stderr = %q", code, stderr)
+	}
+	assertContains(t, stdout, "Usage:")
+
+	stdout, stderr, code = env.run(t, "list", "--help")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --help: exit code = %d, stderr = %q", code, stderr)
+	}
+	assertContains(t, stdout, "Usage: update-all list")
+	assertContains(t, stdout, "--all")
+}
+
+func TestIntegrationUnknownCommandExit2(t *testing.T) {
+	env := newIntegrationEnv(t)
+	stdout, stderr, code := env.run(t, "frobnicate")
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
-	}
-	if stderr != "update-all takes no arguments\n" {
-		t.Fatalf("stderr = %q, want %q", stderr, "update-all takes no arguments\n")
 	}
 	if stdout != "" {
 		t.Fatalf("stdout = %q, want empty", stdout)
 	}
+	assertContains(t, stderr, "unknown command")
+	assertContains(t, stderr, "Run 'update-all help' for usage.")
+
+	stdout, stderr, code = env.run(t, "list", "--bogus")
+	if code != 2 || stdout != "" {
+		t.Fatalf("list --bogus: exit code = %d, stdout = %q", code, stdout)
+	}
+	assertContains(t, stderr, "unknown flag: --bogus")
+	assertContains(t, stderr, "Run 'update-all help' for usage.")
+}
+
+func TestIntegrationInvalidConfigExit2(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.writeConfig(t, "version: 2\n")
+	wantErr := fmt.Sprintf("update-all: config %s: version must be 1\n", env.configPath())
+
+	stdout, stderr, code := env.run(t)
+	if code != 2 || stdout != "" || stderr != wantErr {
+		t.Fatalf("bare invalid config: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantErr)
+	}
+
+	stdout, stderr, code = env.run(t, "list")
+	if code != 2 || stdout != "" || stderr != wantErr {
+		t.Fatalf("list invalid config: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantErr)
+	}
+
+	stdout, stderr, code = env.run(t, "list", "--json")
+	if code != 2 || stdout != "" {
+		t.Fatalf("list --json invalid config: code = %d, stdout = %q", code, stdout)
+	}
+	if strings.Count(stderr, "\n") != 1 {
+		t.Fatalf("list --json error must be one line: %q", stderr)
+	}
+	var jsonErr struct {
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(stderr), &jsonErr); err != nil {
+		t.Fatalf("list --json error invalid: %v\n%s", err, stderr)
+	}
+	if jsonErr.Type != "error" || jsonErr.Code != "config" ||
+		!strings.Contains(jsonErr.Message, "version must be 1") ||
+		!strings.Contains(jsonErr.Message, env.configPath()) {
+		t.Fatalf("list --json error = %+v", jsonErr)
+	}
+
+	stdout, stderr, code = env.run(t, "validate", "--json")
+	if code != 2 || stdout != "" {
+		t.Fatalf("validate --json invalid config: code = %d, stdout = %q", code, stdout)
+	}
+	if !strings.Contains(stderr, `"code":"config"`) {
+		t.Fatalf("validate --json stderr = %q, want config error", stderr)
+	}
+
+	if log := env.log(t); log != "" {
+		t.Fatalf("nothing must run on invalid config, stub log:\n%s", log)
+	}
+}
+
+func TestIntegrationListJSONAndAll(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.installStub(t, "brew", "")
+	env.installStub(t, "mytool", "")
+	env.writeConfig(t, `version: 1
+disabled:
+  - mas
+sections:
+  - id: my-tool
+    label: My Tool
+    require: mytool
+    steps:
+      - run: mytool update
+      - run: mytool extra
+  - id: absent-tool
+    require: absent-cmd
+    steps:
+      - run: absent-cmd update
+`)
+
+	stdout, stderr, code := env.run(t, "list", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --json: code = %d, stderr = %q", code, stderr)
+	}
+	if strings.Contains(stdout, `"steps":null`) {
+		t.Fatalf("list --json steps must be arrays, never null:\n%s", stdout)
+	}
+	list := parseListJSON(t, stdout)
+	if list.Config != env.configPath() {
+		t.Fatalf("config = %q, want %q", list.Config, env.configPath())
+	}
+	mine := sectionByID(t, list, "my-tool")
+	if mine.Label != "My Tool" || mine.Source != "custom" || mine.Require != "mytool" ||
+		!mine.Available || mine.Reason != "" || !mine.DefaultSelected || mine.Disabled ||
+		len(mine.Steps) != 2 || mine.Steps[0] != "mytool update" || mine.Steps[1] != "mytool extra" {
+		t.Fatalf("my-tool JSON = %+v", mine)
+	}
+	absent := sectionByID(t, list, "absent-tool")
+	if absent.Available || absent.Reason != "missing command: absent-cmd" {
+		t.Fatalf("absent-tool JSON = %+v", absent)
+	}
+	assertNoSection(t, list, "mas")
+	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
+		assertNoSection(t, list, otherID)
+	}
+
+	stdout, stderr, code = env.run(t, "list")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list: code = %d, stderr = %q", code, stderr)
+	}
+	assertContains(t, stdout, "brew\tavailable\tbuiltin\n")
+	assertContains(t, stdout, "my-tool\tavailable\tcustom\n")
+	assertContains(t, stdout, "absent-tool\tunavailable\tcustom (missing command: absent-cmd)\n")
+	assertNotContains(t, stdout, "mas\t")
+
+	stdout, stderr, code = env.run(t, "list", "--all", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --all --json: code = %d, stderr = %q", code, stderr)
+	}
+	all := parseListJSON(t, stdout)
+	mas := sectionByID(t, all, "mas")
+	if !mas.Disabled || mas.Available || mas.Reason != "disabled" {
+		t.Fatalf("mas JSON = %+v, want disabled with reason", mas)
+	}
+	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
+		other := sectionByID(t, all, otherID)
+		wantReason := fmt.Sprintf("platform [%s] does not include %s", otherPlatformName(runtime.GOOS), runtime.GOOS)
+		if other.Disabled || other.Available || other.Reason != wantReason {
+			t.Fatalf("%s JSON = %+v, want other-platform reason %q", otherID, other, wantReason)
+		}
+	}
+
+	stdout, stderr, code = env.run(t, "list", "--all")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --all: code = %d, stderr = %q", code, stderr)
+	}
+	assertContains(t, stdout, "mas\tdisabled\tbuiltin (disabled)\n")
+	if otherID := otherPlatformSectionID(runtime.GOOS); otherID != "" {
+		wantLine := fmt.Sprintf("%s\tother-platform\tbuiltin (platform [%s] does not include %s)\n",
+			otherID, otherPlatformName(runtime.GOOS), runtime.GOOS)
+		assertContains(t, stdout, wantLine)
+	}
+
+	stdout, stderr, code = env.run(t, "validate")
+	if code != 0 || stderr != "" || stdout != "config ok: "+env.configPath()+"\n" {
+		t.Fatalf("validate: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = env.run(t, "validate", "--json")
+	wantJSON := fmt.Sprintf("{\"ok\":true,\"config\":%q}\n", env.configPath())
+	if code != 0 || stderr != "" || stdout != wantJSON {
+		t.Fatalf("validate --json: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantJSON)
+	}
+}
+
+func TestIntegrationAddRemoveRoundTrip(t *testing.T) {
+	env := newIntegrationEnv(t)
+
+	stdout, stderr, code := env.run(t, "add", "my-tool", "--run", "mytool update", "--label", "My Tool")
+	if code != 0 || stderr != "" || stdout != "added my-tool\n" {
+		t.Fatalf("add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(env.configPath()); err != nil {
+		t.Fatalf("config file not created: %v", err)
+	}
+
+	stdout, stderr, code = env.run(t, "validate")
+	if code != 0 || stderr != "" || stdout != "config ok: "+env.configPath()+"\n" {
+		t.Fatalf("validate after add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "add", "my-tool", "--run", "other")
+	if code != 2 || stdout != "" {
+		t.Fatalf("duplicate add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	assertContains(t, stderr, "already exists; use --force to replace")
+
+	stdout, stderr, code = env.run(t, "add", "my-tool", "--force", "--run", "new command", "--label", "New")
+	if code != 0 || stderr != "" || stdout != "replaced my-tool\n" {
+		t.Fatalf("force add: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "add", "dash-tool", "--run", "-x", "--label", "Dash", "--no-require")
+	if code != 0 || stderr != "" || stdout != "added dash-tool\n" {
+		t.Fatalf("add dash-tool: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "list", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --json after add: code = %d, stderr = %q", code, stderr)
+	}
+	list := parseListJSON(t, stdout)
+	mine := sectionByID(t, list, "my-tool")
+	if mine.Label != "New" || mine.Require != "my-tool" || len(mine.Steps) != 1 || mine.Steps[0] != "new command" {
+		t.Fatalf("my-tool after replace = %+v", mine)
+	}
+	dash := sectionByID(t, list, "dash-tool")
+	if dash.Label != "Dash" || dash.Require != "" || !dash.Available || len(dash.Steps) != 1 || dash.Steps[0] != "-x" {
+		t.Fatalf("dash-tool = %+v", dash)
+	}
+
+	stdout, stderr, code = env.run(t, "remove", "my-tool")
+	if code != 0 || stderr != "" || stdout != "removed my-tool\n" {
+		t.Fatalf("remove: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = env.run(t, "list", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --json after remove: code = %d, stderr = %q", code, stderr)
+	}
+	assertNoSection(t, parseListJSON(t, stdout), "my-tool")
+
+	stdout, stderr, code = env.run(t, "add", "brew", "--run", "x", "--force")
+	if code != 2 || stdout != "" {
+		t.Fatalf("add builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	assertContains(t, stderr, "built-in")
+
+	stdout, stderr, code = env.run(t, "remove", "brew")
+	if code != 2 || stdout != "" {
+		t.Fatalf("remove builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	assertContains(t, stderr, "built-in")
+	assertContains(t, stderr, "disabled in config")
 }
 
 func TestIntegrationPlainOmitsInteractive(t *testing.T) {
