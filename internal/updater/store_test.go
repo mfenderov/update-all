@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -257,8 +258,9 @@ sections:
 	}
 	for _, id := range []string{"brew", "apt", "mas"} {
 		_, err := s.Add(AddInput{ID: id, Steps: []string{id + " update"}}, true)
-		if err == nil || !strings.Contains(err.Error(), "built-in") {
-			t.Fatalf("Add(%q, force) error = %v, want built-in error", id, err)
+		want := fmt.Sprintf("section id %q is a built-in; edit built-ins in YAML or run update-all init", id)
+		if err == nil || err.Error() != want {
+			t.Fatalf("Add(%q, force) error = %v, want %q", id, err, want)
 		}
 		after, err := os.ReadFile(path)
 		if err != nil {
@@ -276,9 +278,9 @@ func TestStoreRemoveBuiltinAndMissing(t *testing.T) {
 
 	for _, id := range []string{"brew", "apt", "mas"} {
 		_, err := s.Remove(id)
-		if err == nil || !strings.Contains(err.Error(), "built-in") ||
-			!strings.Contains(err.Error(), "disabled in config") {
-			t.Fatalf("Remove(%q) error = %v, want built-ins disabled in config message", id, err)
+		want := fmt.Sprintf("section %q is a built-in; built-ins cannot be removed; set enabled: false or remove its override in YAML", id)
+		if err == nil || err.Error() != want {
+			t.Fatalf("Remove(%q) error = %v, want %q", id, err, want)
 		}
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -514,8 +516,9 @@ sections:
 		t.Fatalf("UpdateSimple(missing) error = %v, want not found", err)
 	}
 	_, err = s.UpdateSimple("brew", "B", "brew update")
-	if err == nil || !strings.Contains(err.Error(), "built-in") {
-		t.Fatalf("UpdateSimple(builtin) error = %v, want built-in error", err)
+	wantBuiltin := `section "brew" is a built-in; edit built-ins in YAML or run update-all init`
+	if err == nil || err.Error() != wantBuiltin {
+		t.Fatalf("UpdateSimple(builtin) error = %v, want %q", err, wantBuiltin)
 	}
 }
 

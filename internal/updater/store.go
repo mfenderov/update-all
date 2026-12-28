@@ -44,6 +44,32 @@ func (s *Store) Load() ([]Section, error) {
 	return loadFor(runtime.GOOS, s.path)
 }
 
+// InitResult describes the outcome of Store.Init.
+type InitResult struct {
+	Existed bool
+	Added   []string
+}
+
+// Init writes a full editable config with every built-in section. A missing
+// file is created; an existing config is merged without overwriting edits,
+// adding missing built-ins and migrating legacy disabled entries to
+// enabled: false. Invalid existing configs return an error without writing.
+func (s *Store) Init() (InitResult, error) {
+	existed, err := configFileExists(s.path)
+	if err != nil {
+		return InitResult{}, wrapConfigError(s.path, err)
+	}
+	doc, err := loadUserDoc(s.path)
+	if err != nil {
+		return InitResult{}, err
+	}
+	merged, added := mergeInitDoc(doc)
+	if err := saveUserDoc(s.path, merged); err != nil {
+		return InitResult{}, err
+	}
+	return InitResult{Existed: existed, Added: added}, nil
+}
+
 // Catalog returns every catalog entry for the current OS.
 func (s *Store) Catalog() ([]ListEntry, error) {
 	return catalogFor(runtime.GOOS, s.path)
@@ -57,7 +83,7 @@ func (s *Store) Add(in AddInput, force bool) ([]Section, error) {
 		return nil, err
 	}
 	if IsBuiltinID(in.ID) {
-		return nil, fmt.Errorf("section id %q is a built-in", in.ID)
+		return nil, fmt.Errorf("section id %q is a built-in; edit built-ins in YAML or run update-all init", in.ID)
 	}
 	doc, err := loadUserDoc(s.path)
 	if err != nil {
@@ -85,7 +111,7 @@ func (s *Store) Remove(id string) ([]Section, error) {
 		return nil, err
 	}
 	if IsBuiltinID(id) {
-		return nil, fmt.Errorf("section %q is a built-in; built-ins are disabled in config", id)
+		return nil, fmt.Errorf("section %q is a built-in; built-ins cannot be removed; set enabled: false or remove its override in YAML", id)
 	}
 	idx := sectionSpecIndex(doc.Sections, id)
 	if idx < 0 {
@@ -170,7 +196,7 @@ func sectionSpecIndex(specs []SectionSpec, id string) int {
 
 func editableSpecIndex(specs []SectionSpec, id string) (int, error) {
 	if IsBuiltinID(id) {
-		return -1, fmt.Errorf("section %q is a built-in; built-in sections cannot be edited", id)
+		return -1, fmt.Errorf("section %q is a built-in; edit built-ins in YAML or run update-all init", id)
 	}
 	idx := sectionSpecIndex(specs, id)
 	if idx < 0 {

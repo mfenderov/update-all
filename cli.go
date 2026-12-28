@@ -163,6 +163,8 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 		return runList(rest, stdout, stderr)
 	case "validate":
 		return runValidate(rest, stdout, stderr)
+	case "init":
+		return runInit(rest, stdout, stderr)
 	case "add":
 		return runAdd(rest, stdout, stderr)
 	case "remove":
@@ -204,6 +206,38 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func runInit(args []string, stdout, stderr io.Writer) int {
+	parsed, err := parseArgs(args, nil, map[string]bool{"help": true})
+	if err != nil {
+		return writeUsageError(stderr, false, cliError{Code: "usage", Message: err.Error()})
+	}
+	if parsed.bools["help"] {
+		fmt.Fprint(stdout, initUsage)
+		return 0
+	}
+	if len(parsed.positionals) > 0 {
+		return writeUsageError(stderr, false, cliError{Code: "usage", Message: "unexpected argument: " + parsed.positionals[0]})
+	}
+	store, err := updater.OpenStore()
+	if err != nil {
+		return writeCLIError(stderr, false, cliError{Code: "config", Message: err.Error()})
+	}
+	result, err := store.Init()
+	if err != nil {
+		return writeCLIError(stderr, false, cliError{Code: "config", Message: err.Error()})
+	}
+	if !result.Existed {
+		fmt.Fprintf(stdout, "initialized %s\n", store.Path())
+		return 0
+	}
+	if len(result.Added) > 0 {
+		fmt.Fprintf(stdout, "updated %s (added: %s)\n", store.Path(), strings.Join(result.Added, ", "))
+		return 0
+	}
+	fmt.Fprintf(stdout, "updated %s\n", store.Path())
+	return 0
+}
+
 func runHelp(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stdout, mainUsage)
@@ -228,6 +262,8 @@ func usageFor(command string) (string, bool) {
 		return listUsage, true
 	case "validate":
 		return validateUsage, true
+	case "init":
+		return initUsage, true
 	case "add":
 		return addUsage, true
 	case "remove":
@@ -345,6 +381,7 @@ Usage:
   update-all run [--json] [id...]
   update-all add <id> [--label LABEL] [--require COMMAND | --no-require] [--run COMMAND]... [--force]
   update-all remove <id>
+  update-all init [--help]
   update-all validate [--json]
   update-all help [command]
   update-all -h | --help
@@ -354,6 +391,7 @@ Commands:
   run       run default-selected sections, or the named section ids
   add       add a custom section, or replace one with --force
   remove    remove a custom section
+  init      write a full editable config with all built-in sections
   validate  validate the config file without running anything
   help      show general help or help for one command
 
@@ -399,6 +437,23 @@ Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/conf
 Exit codes: 0 config ok; 2 usage or config error.
 `
 
+const initUsage = `Usage: update-all init [--help]
+
+Write a full editable config with every built-in section, or merge missing
+built-in sections into an existing config without overwriting edits.
+Legacy disabled entries are migrated to enabled: false.
+
+Flags:
+  -h, --help  show this help
+
+New file prints "initialized <path>" to stdout.
+Existing file prints "updated <path>", plus " (added: id1, id2)" when entries
+were added.
+Errors print to stderr and exit 2.
+Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
+Exit codes: 0 success; 2 usage, config, or write error.
+`
+
 const addUsage = `Usage: update-all add <id> [--label LABEL] [--require COMMAND | --no-require] [--run COMMAND]... [--force]
 
 Add a custom updater section, or replace an existing custom section with --force.
@@ -411,7 +466,8 @@ Flags:
   --force             replace an existing custom section with the same id
   -h, --help          show this help
 
---require and --no-require are mutually exclusive. Built-in ids cannot be used.
+--require and --no-require are mutually exclusive. Built-in ids cannot be added;
+edit built-ins in YAML (run update-all init).
 Success prints "added <id>" or "replaced <id>" to stdout.
 Errors print to stderr and exit 2.
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
@@ -425,7 +481,8 @@ Remove a custom updater section.
 Flags:
   -h, --help  show this help
 
-Built-ins cannot be removed; disable them in the config file.
+Built-ins cannot be removed; set enabled: false in the config file or remove
+the override entry from YAML.
 Success prints "removed <id>" to stdout.
 Errors print to stderr and exit 2.
 Config: $XDG_CONFIG_HOME/update-all/config.yaml or $HOME/.config/update-all/config.yaml
@@ -453,6 +510,6 @@ Exit codes: 0 success; 1 failure or cancelled; 2 usage, config, or selection err
 
 const helpUsage = `Usage: update-all help [command]
 
-Show general help, or help for one command: list, run, add, remove, validate, help.
+Show general help, or help for one command: list, run, add, remove, init, validate, help.
 Exit codes: 0 success; 2 unknown command.
 `

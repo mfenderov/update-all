@@ -31,9 +31,10 @@ type listSectionJSON struct {
 const listUsage = `Usage: update-all list [--all] [--json]
 
 List updater sections with their status and source.
+Built-in sections can be overridden in the config file.
 
 Flags:
-  --all       include disabled built-ins and sections for other platforms
+  --all       include disabled sections and sections for other platforms
   --json      print one JSON object on stdout
   -h, --help  show this help
 

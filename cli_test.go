@@ -549,12 +549,160 @@ func TestCLIAddRemoveRoundTrip(t *testing.T) {
 		t.Fatalf("remove missing: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	stdout, stderr, code = runCLI("remove", "brew")
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "built-in") || !strings.Contains(stderr, "disabled in config") {
-		t.Fatalf("remove builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	wantRemove := "update-all: section \"brew\" is a built-in; built-ins cannot be removed; set enabled: false or remove its override in YAML\n"
+	if code != 2 || stdout != "" || stderr != wantRemove {
+		t.Fatalf("remove builtin: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantRemove)
 	}
 	stdout, stderr, code = runCLI("add", "brew", "--run", "x", "--force")
-	if code != 2 || stdout != "" || !strings.Contains(stderr, "built-in") {
-		t.Fatalf("add builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	wantAdd := "update-all: section id \"brew\" is a built-in; edit built-ins in YAML or run update-all init\n"
+	if code != 2 || stdout != "" || stderr != wantAdd {
+		t.Fatalf("add builtin: code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, wantAdd)
+	}
+}
+
+func TestCLIInitNewAndExisting(t *testing.T) {
+	env := newCLITestEnv(t)
+
+	stdout, stderr, code := runCLI("init")
+	if code != 0 || stderr != "" || stdout != "initialized "+env.path+"\n" {
+		t.Fatalf("init new: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	raw, err := os.ReadFile(env.path)
+	if err != nil {
+		t.Fatalf("read initialized config: %v", err)
+	}
+	for _, want := range []string{
+		"version: 1", "id: brew", "id: claude", "special: claude",
+		"id: apt", "id: mas", "enabled: true",
+	} {
+		assertContains(t, string(raw), want)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "os:") {
+			t.Fatalf("initialized config contains internal os field:\n%s", raw)
+		}
+	}
+
+	stdout, stderr, code = runCLI("validate")
+	if code != 0 || stderr != "" || stdout != "config ok: "+env.path+"\n" {
+		t.Fatalf("validate after init: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = runCLI("init")
+	if code != 0 || stderr != "" || stdout != "updated "+env.path+"\n" {
+		t.Fatalf("second init: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	rawSecond, err := os.ReadFile(env.path)
+	if err != nil {
+		t.Fatalf("read config after second init: %v", err)
+	}
+	if string(rawSecond) != string(raw) {
+		t.Fatal("second init changed initialized config")
+	}
+
+	env.writeConfig(t, `version: 1
+disabled: [mas, brew]
+sections:
+  - id: my-tool
+    steps:
+      - run: my-tool update
+`)
+	stdout, stderr, code = runCLI("init")
+	if code != 0 || stderr != "" {
+		t.Fatalf("init existing: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if !strings.HasPrefix(stdout, "updated "+env.path+" (added: brew, oh-my-zsh, ") ||
+		!strings.HasSuffix(stdout, ", mas)\n") {
+		t.Fatalf("init existing stdout = %q, want updated with added list", stdout)
+	}
+	assertNotContains(t, stdout, "my-tool")
+	raw, err = os.ReadFile(env.path)
+	if err != nil {
+		t.Fatalf("read merged config: %v", err)
+	}
+	assertNotContains(t, string(raw), "disabled:")
+	for _, want := range []string{"id: my-tool", "run: my-tool update"} {
+		assertContains(t, string(raw), want)
+	}
+
+	stdout, stderr, code = runCLI("list", "--all", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --all --json: code = %d, stderr = %q", code, stderr)
+	}
+	list := parseListJSON(t, stdout)
+	if !sectionByID(t, list, "brew").Disabled || !sectionByID(t, list, "mas").Disabled {
+		t.Fatalf("legacy disabled entries not migrated: brew=%+v mas=%+v",
+			sectionByID(t, list, "brew"), sectionByID(t, list, "mas"))
+	}
+	mine := sectionByID(t, list, "my-tool")
+	if mine.Source != "custom" || !slices.Equal(mine.Steps, []string{"my-tool update"}) {
+		t.Fatalf("my-tool after init = %+v", mine)
+	}
+
+	stdout, stderr, code = runCLI("init")
+	if code != 0 || stderr != "" || stdout != "updated "+env.path+"\n" {
+		t.Fatalf("init after migration: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+}
+
+func TestCLIInitErrorsAndHelp(t *testing.T) {
+	env := newCLITestEnv(t)
+	env.writeConfig(t, "version: 2\n")
+	before, err := os.ReadFile(env.path)
+	if err != nil {
+		t.Fatalf("read invalid config: %v", err)
+	}
+
+	stdout, stderr, code := runCLI("init")
+	wantErr := fmt.Sprintf("update-all: config %s: version must be 1\n", env.path)
+	if code != 2 || stdout != "" || stderr != wantErr {
+		t.Fatalf("init invalid config: code = %d, stdout = %q, stderr = %q, want %q",
+			code, stdout, stderr, wantErr)
+	}
+	after, err := os.ReadFile(env.path)
+	if err != nil {
+		t.Fatalf("read invalid config after: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("failed init changed invalid config")
+	}
+
+	usageCases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "positional", args: []string{"init", "extra"}, want: "unexpected argument: extra"},
+		{name: "json", args: []string{"init", "--json"}, want: "unknown flag: --json"},
+		{name: "unknown flag", args: []string{"init", "--bogus"}, want: "unknown flag: --bogus"},
+	}
+	for _, tc := range usageCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runCLI(tc.args...)
+			if code != 2 || stdout != "" || !strings.Contains(stderr, tc.want) ||
+				!strings.Contains(stderr, "Run 'update-all help' for usage.") ||
+				strings.HasPrefix(stderr, "{") {
+				t.Fatalf("code = %d, stdout = %q, stderr = %q, want text usage error %q",
+					code, stdout, stderr, tc.want)
+			}
+		})
+	}
+
+	for _, args := range [][]string{{"help", "init"}, {"init", "--help"}, {"init", "-h"}} {
+		out, errOut, code := runCLI(args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%v: code = %d, stderr = %q", args, code, errOut)
+		}
+		for _, want := range []string{"Usage: update-all init", "--help", "initialized", "updated", "enabled: false"} {
+			assertContains(t, out, want)
+		}
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	stdout, stderr, code = runCLI("init")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "update-all: cannot resolve config path") {
+		t.Fatalf("init unresolved path: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 }
 
@@ -642,7 +790,7 @@ func TestCLIHelp(t *testing.T) {
 		t.Fatalf("help: code = %d, stderr = %q", code, mainErr)
 	}
 	for _, want := range []string{
-		"list", "run", "add", "remove", "validate", "help",
+		"list", "run", "add", "remove", "init", "validate", "help",
 		"--all", "--json", "--label", "--require", "--no-require", "--run", "--force",
 		"XDG_CONFIG_HOME", "Exit codes",
 		`"type":"section_start"`, `"type":"section_result"`, `"type":"summary"`,
@@ -659,10 +807,11 @@ func TestCLIHelp(t *testing.T) {
 	}
 
 	commands := map[string][]string{
-		"list":     {"--all", "--json"},
+		"list":     {"--all", "--json", "overridden"},
 		"validate": {"--json"},
 		"add":      {"--label", "--require", "--no-require", "--run", "--force"},
-		"remove":   {"<id>"},
+		"remove":   {"<id>", "enabled: false"},
+		"init":     {"--help", "initialized", "updated"},
 		"run":      {"--json", `"type":"section_start"`, `"type":"summary"`},
 		"help":     {"[command]"},
 	}
@@ -690,6 +839,8 @@ func TestCLIHelp(t *testing.T) {
 		{"validate", "extra"},
 		{"remove"},
 		{"remove", "a", "b"},
+		{"init", "extra"},
+		{"init", "--bogus"},
 		{"help", "list", "extra"},
 	}
 	for _, args := range unknownCases {

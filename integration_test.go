@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,7 +247,7 @@ func TestIntegrationHelpExit0(t *testing.T) {
 	if stderr != "" {
 		t.Fatalf("stderr = %q, want empty", stderr)
 	}
-	for _, want := range []string{"list", "run", "add", "remove", "validate", "help", "Exit codes", "XDG_CONFIG_HOME", `"type":"section_start"`} {
+	for _, want := range []string{"list", "run", "add", "remove", "init", "validate", "help", "Exit codes", "XDG_CONFIG_HOME", `"type":"section_start"`} {
 		assertContains(t, stdout, want)
 	}
 
@@ -498,13 +499,118 @@ func TestIntegrationAddRemoveRoundTrip(t *testing.T) {
 		t.Fatalf("add builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	assertContains(t, stderr, "built-in")
+	assertContains(t, stderr, "edit built-ins in YAML")
+	assertContains(t, stderr, "update-all init")
 
 	stdout, stderr, code = env.run(t, "remove", "brew")
 	if code != 2 || stdout != "" {
 		t.Fatalf("remove builtin: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
 	}
 	assertContains(t, stderr, "built-in")
-	assertContains(t, stderr, "disabled in config")
+	assertContains(t, stderr, "cannot be removed")
+	assertContains(t, stderr, "enabled: false")
+	assertContains(t, stderr, "YAML")
+}
+
+func TestIntegrationInit(t *testing.T) {
+	env := newIntegrationEnv(t)
+
+	stdout, stderr, code := env.run(t, "init")
+	if code != 0 || stderr != "" || stdout != "initialized "+env.configPath()+"\n" {
+		t.Fatalf("init new: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	raw, err := os.ReadFile(env.configPath())
+	if err != nil {
+		t.Fatalf("read initialized config: %v", err)
+	}
+	for _, want := range []string{
+		"version: 1", "id: brew", "id: claude", "special: claude",
+		"id: apt", "id: mas", "enabled: true",
+	} {
+		assertContains(t, string(raw), want)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "os:") {
+			t.Fatalf("initialized config contains internal os field:\n%s", raw)
+		}
+	}
+
+	stdout, stderr, code = env.run(t, "validate")
+	if code != 0 || stderr != "" || stdout != "config ok: "+env.configPath()+"\n" {
+		t.Fatalf("validate after init: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	stdout, stderr, code = env.run(t, "init")
+	if code != 0 || stderr != "" || stdout != "updated "+env.configPath()+"\n" {
+		t.Fatalf("second init: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	for _, args := range [][]string{{"help", "init"}, {"init", "--help"}, {"init", "-h"}} {
+		stdout, stderr, code = env.run(t, args...)
+		if code != 0 || stderr != "" {
+			t.Fatalf("%v: code = %d, stderr = %q", args, code, stderr)
+		}
+		assertContains(t, stdout, "Usage: update-all init")
+	}
+}
+
+func TestIntegrationInitExistingConfig(t *testing.T) {
+	env := newIntegrationEnv(t)
+	env.writeConfig(t, `version: 1
+disabled: [mas, brew]
+sections:
+  - id: my-tool
+    steps:
+      - run: my-tool update
+`)
+
+	stdout, stderr, code := env.run(t, "init")
+	if code != 0 || stderr != "" {
+		t.Fatalf("init existing: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if !strings.HasPrefix(stdout, "updated "+env.configPath()+" (added: brew, ") ||
+		!strings.HasSuffix(stdout, ", mas)\n") {
+		t.Fatalf("init existing stdout = %q, want updated with added list", stdout)
+	}
+	assertNotContains(t, stdout, "my-tool")
+	raw, err := os.ReadFile(env.configPath())
+	if err != nil {
+		t.Fatalf("read merged config: %v", err)
+	}
+	assertNotContains(t, string(raw), "disabled:")
+	assertContains(t, string(raw), "id: my-tool")
+	assertContains(t, string(raw), "run: my-tool update")
+
+	stdout, stderr, code = env.run(t, "list", "--all", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("list --all --json: code = %d, stderr = %q", code, stderr)
+	}
+	list := parseListJSON(t, stdout)
+	if !sectionByID(t, list, "brew").Disabled || !sectionByID(t, list, "mas").Disabled {
+		t.Fatalf("legacy disabled entries not migrated: brew=%+v mas=%+v",
+			sectionByID(t, list, "brew"), sectionByID(t, list, "mas"))
+	}
+	mine := sectionByID(t, list, "my-tool")
+	if mine.Source != "custom" || !slices.Equal(mine.Steps, []string{"my-tool update"}) {
+		t.Fatalf("my-tool after init = %+v", mine)
+	}
+
+	env.writeConfig(t, "version: 2\n")
+	before, err := os.ReadFile(env.configPath())
+	if err != nil {
+		t.Fatalf("read invalid config: %v", err)
+	}
+	stdout, stderr, code = env.run(t, "init")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "version must be 1") {
+		t.Fatalf("init invalid config: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	after, err := os.ReadFile(env.configPath())
+	if err != nil {
+		t.Fatalf("read invalid config after: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("failed init changed invalid config")
+	}
 }
 
 func TestIntegrationRunJSONAndFlagsAfterPositional(t *testing.T) {
