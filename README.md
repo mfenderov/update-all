@@ -94,12 +94,17 @@ The keys are:
 | --- | --- |
 | `↑` / `↓` or `k` / `j` | Move |
 | `space` | Select or clear an available section |
-| `a` | Select all available sections, or clear all if all are selected |
+| `a` | Select all available non-interactive sections, or clear all available sections if all non-interactive sections are selected |
 | `enter` | Start the selected sections |
 | `n` | Add a custom section |
 | `e` | Edit the custom section under the cursor |
 | `d` | Delete the custom section under the cursor |
 | `q` or `ctrl+c` | Quit |
+
+`a` never selects interactive sections. Toggle an interactive section such as
+`release-upgrade` explicitly with `space`. If all available non-interactive
+sections are already selected, `a` clears all available rows, including any
+manually selected interactive row.
 
 `n`, `e`, and `d` manage custom sections:
 
@@ -132,7 +137,10 @@ scrolling back to the bottom resumes following.
 
 In the summary, the elapsed time is frozen when the run finishes. The verdict
 `all done — no failures` is green; failed rows are red and show the failing
-step, command, and exit code (falling back to the section note). `↑` / `↓`
+step, command, and exit code (falling back to the section note). Interactive
+failures use the same formatting, for example
+`failed at step 1 "do-release-upgrade" (exit 1)`. Interactive sections run in
+the terminal, so their output is not captured in the summary log. `↑` / `↓`
 selects a failed section, `enter` shows or hides its log, and
 `q` quits. The summary log opens at the bottom of the output. When the log is
 open, moving the selection shows the newly selected section's log, reset to
@@ -258,8 +266,9 @@ Exit codes:
 
 `version` is the effective update-all version. `status` is the same value as
 the text output (`available`, `unavailable`, `disabled`, or `other-platform`).
-`steps` is `[]` for built-in special (Go) sections. `require` is `""` when
-there is no requirement. The exit code is 0 even when sections are unavailable.
+`steps` is the command list for declarative sections and `pnpm`; other
+built-in special (Go) sections report `[]`. `require` is `""` when there is
+no requirement. The exit code is 0 even when sections are unavailable.
 
 #### `run`
 
@@ -529,10 +538,10 @@ Built-in overrides (entries whose `id` is a built-in ID on either platform):
   `disabled`; an omitted `enabled` still falls back to `disabled` for that ID.
 - Special reference: `id` + `special` with the same name + optional `enabled`,
   and no other fields. Valid only for the known Go special sections:
-  `oh-my-zsh`, `opencode-service`, `claude`, `codex`, `sdkman`, and
-  `cargo-packages`. A mismatched `special`, unknown special name, or any extra
-  field (including `steps`, `require`, `label`, `platform`, `sudo`, or
-  `interactive`) is an error.
+  `oh-my-zsh`, `opencode-service`, `claude`, `codex`, `sdkman`,
+  `cargo-packages`, and `pnpm`. A mismatched `special`, unknown special name,
+  or any extra field (including `steps`, `require`, `label`, `platform`,
+  `sudo`, or `interactive`) is an error.
 - Partial overrides are errors: for example `label` only, `require` without
   steps, or `platform` without steps. The message is
   `section "<id>": built-in override needs steps, a matching special, or only enabled`.
@@ -636,15 +645,15 @@ All declarative built-in defaults are embedded YAML data in
 `internal/updater/builtin.yaml`, including the OS sections `apt`,
 `release-upgrade`, `softwareupdate`, and `mas`. OS sections carry an internal
 `os: true` flag in the embedded data (rejected in user config) so they stay
-last. Default IDs and commands are unchanged. Override any declarative
+last. Default IDs are unchanged. Override any declarative
 built-in by ID in YAML, or materialize all defaults with `update-all init` and
 edit them.
 
 Special built-ins stay in Go code: `oh-my-zsh`, `opencode-service`, `claude`,
-`codex`, `sdkman`, and `cargo-packages`. Their Go logic cannot be edited in
-YAML. You can keep them (the default), disable them with `enabled: false` in a
-toggle-only or `special` reference entry, or replace one with a full
-declarative override with steps under the same ID.
+`codex`, `sdkman`, `cargo-packages`, and `pnpm`. Their Go logic cannot be
+edited in YAML. You can keep them (the default), disable them with
+`enabled: false` in a toggle-only or `special` reference entry, or replace one
+with a full declarative override with steps under the same ID.
 
 Effective order is:
 
@@ -662,7 +671,7 @@ Operating system sections are always last.
 | brew | `brew update`, `brew upgrade`, `brew cleanup` |
 | oh-my-zsh | The Oh My Zsh upgrade script, then `git pull --ff-only` in each custom plugin directory that is a git checkout |
 | npm | `npm install -g npm`, `npm update -g` |
-| pnpm | Update pnpm itself, then `pnpm update -g` |
+| pnpm | Standalone: `pnpm self-update`, then `pnpm update -g`. Corepack-managed: `pnpm update -g` only |
 | bun | `bun upgrade` (warning only on failure), then `bun update -g` |
 | rustup | `rustup update` |
 | opencode | `opencode update`, `opencode plugin update` |
@@ -691,6 +700,11 @@ Operating system sections are always last.
 
 Notes:
 
+- `update-all` treats pnpm as Corepack-managed when the `pnpm` command on
+  `PATH`, or the target of its symlink, has a path containing `corepack`
+  (case-insensitive). Corepack manages the pnpm version, so the pnpm section
+  skips `pnpm self-update` and runs only `pnpm update -g`. `list --json` shows
+  the steps that apply to the detected pnpm.
 - `cloudflared update` with exit code 11 is treated as success.
 - `claude plugin list --json` is parsed in Go. `jq` is not needed.
 - Failure to upgrade `bun` itself is a warning only. It does not fail the
