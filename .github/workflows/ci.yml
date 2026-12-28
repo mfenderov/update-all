@@ -1,0 +1,85 @@
+name: ci
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+
+      - name: Go tests
+        run: go test ./...
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Node tests
+        run: node --test bin/update-all.test.js scripts/set-release-manifest.test.js
+
+      - name: Set up Cocogitto
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: --version
+
+      - name: Test release tag selection
+        run: bash .github/scripts/test-release-tag.sh
+
+  release:
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Cocogitto
+        uses: cocogitto/cocogitto-action@v4
+        with:
+          command: --version
+
+      - name: Tag tested commit and dispatch release
+        run: |
+          main_ref=$(git ls-remote --exit-code origin refs/heads/main)
+          if [[ $main_ref != "$GITHUB_SHA"$'\t'refs/heads/main ]]; then
+            echo 'A newer commit is on main; skipping this release.'
+            exit 0
+          fi
+          git fetch --tags origin
+          tag=$(bash .github/scripts/release-tag.sh)
+          git push origin "refs/tags/$tag"
+          gh workflow run release.yml --ref "$tag"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

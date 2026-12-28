@@ -152,23 +152,38 @@ Notes:
 
 ## Releasing
 
-Tag `main` with `vX.Y.Z` and push the tag. The first Go release is
-`v2.0.0`:
+Push to `main` releases automatically after CI passes. Every push to `main`
+publishes a release:
+
+- `feat:` commits release a minor version.
+- `fix:`, `docs:`, `chore:`, `ci:`, and non-conventional commits release a
+  patch version.
+- Breaking commits (`!` or `BREAKING CHANGE`) need a manual major release.
+
+Auto-release never creates a new major tag. For a major release, update the
+Go module path and imports, tag the commit manually, and push the tag:
 
 ```sh
-git tag v2.0.0
-git push origin v2.0.0
+git tag vMAJOR.0.0
+git push origin vMAJOR.0.0
 ```
 
-`.github/workflows/release.yml` also accepts a manual run with a required
-`tag` input.
+To dispatch a release manually, pass a tag ref:
 
-The workflow verifies that the commit has the exact tag. It runs the Go
-tests, `go vet`, and the Node tests. It cross-compiles the four binaries
-with the tag as the program version. It writes the version and asset
-checksums into `package.json`, creates a GitHub Release with the four
-binaries and `checksums.txt`, and then publishes `@mfenderov/update-all`
-with provenance.
+```sh
+gh workflow run release.yml --ref vX.Y.Z
+```
+
+The `tag` input is optional. Pushing a tag manually also works.
+
+There is no version commit: the tag points at the tested commit. The
+workflow verifies that the commit has the exact tag, runs the Go tests,
+`go vet`, and the Node tests, cross-compiles the four binaries with the tag
+as the program version, writes the version and asset checksums into
+`package.json`, creates a GitHub Release with the four binaries and
+`checksums.txt`, and publishes `@mfenderov/update-all` with provenance. If
+that npm version already exists, the publish step is skipped, so a rerun
+repairs a partial release.
 
 One-time setup:
 

@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v2.0.0)"
-        required: true
+        description: "Tag to release (e.g. v2.1.0). If omitted, uses the ref that triggered the workflow."
+        required: false
         type: string
 
 permissions:
@@ -162,4 +162,11 @@ jobs:
           gh release upload "$TAG" release-assets/* --clobber
 
       - name: Publish npm package
-        run: npm publish --provenance --access public
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          if npm view "@mfenderov/update-all@$VERSION" version >/dev/null 2>&1; then
+            echo "@mfenderov/update-all@$VERSION already published; skipping"
+          else
+            npm publish --provenance --access public
+          fi
