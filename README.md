@@ -146,8 +146,8 @@ Bare `update-all` has no flags. Use a subcommand for CLI use:
 Flags can appear before or after positional arguments. Value flags accept
 `--flag value` and `--flag=value`. `--` ends flag parsing. `-h` and `--help`
 print help and exit 0. An unknown command or flag, or a missing value, prints
-an error and short usage to standard error, points to `update-all help`, and
-exits with code 2.
+an error and a pointer to `update-all help` to standard error, and exits with
+code 2.
 
 The config path is `$XDG_CONFIG_HOME/update-all/config.yaml` when
 `XDG_CONFIG_HOME` is set and absolute, otherwise
@@ -164,8 +164,8 @@ Exit codes:
 
 #### `list`
 
-- Without `--all`: lists the effective sections for the current platform (not
-  disabled, current platform), including unavailable sections.
+- Without `--all`: lists the current platform's effective sections (not
+  disabled), including unavailable sections.
 - With `--all`: also lists disabled built-ins and sections for other
   platforms, including custom sections whose `platform` excludes the current
   OS.
@@ -227,10 +227,11 @@ requirement. The exit code is 0 even when sections are unavailable.
 
 `status` is `ok`, `current`, `skipped`, or `failed`. Command stdout and
 stderr lines become `line` events. Best-effort warnings stay
-`warning: <name>: <note>` lines. `section_result` includes `exit_code` and
-`failed_step` (`{"index":1,"command":"..."}`) when a step failed. `summary`
-is the last event. `failed` and `skipped` contain section IDs. `ok` is false
-when any section failed or the run was cancelled. A sudo skip is a
+`warning: <name>: <note>` lines. `section_result` includes `failed_step`
+(`{"index":1,"command":"..."}`) when a required step fails, and `exit_code`
+only when that step process exited (start errors and cancellation omit it).
+`summary` is the last event. `failed` and `skipped` contain section IDs. `ok`
+is false when any section failed or the run was cancelled. A sudo skip is a
 `section_result` with status `skipped` and note `needs sudo (no terminal)`.
 - Cancellation: text mode keeps the plain output. In JSON mode, the
   interrupted section gets status `failed` with note `cancelled`, not-started
@@ -244,9 +245,12 @@ when any section failed or the run was cancelled. A sudo skip is a
 ```
 
 `details` is present for selection errors. `code` is `usage`, `config`, or
-`invalid_selection`. Write errors use `config`.
+`invalid_selection`.
 
 #### `add` and `remove`
+
+`add` and `remove` have no `--json` output; their errors are plain text on
+stderr.
 
 `update-all add <id> [--label LABEL] [--require COMMAND | --no-require] [--run COMMAND]... [--force]`
 
@@ -392,12 +396,14 @@ CLI or TUI rewrites the file. Manual editing remains supported.
 
 The TUI can add and edit simple single-command custom sections. TUI edits
 change `label` and `command` and keep the section position, `require`, and
-`platform`. The TUI can delete any custom section. To change `require` or
-`platform`, or to use advanced fields (`env`, `ok_codes`, `ok_patterns`,
-`best_effort`, `sudo`, `interactive`, multiple steps), edit the YAML file.
+`platform`. The TUI can delete any custom section shown in the checklist. To
+change `require` or `platform`, or to use advanced fields (`env`, `ok_codes`,
+`ok_patterns`, `best_effort`, `sudo`, `interactive`, multiple steps), edit the
+YAML file.
 
 Mutations refuse to change a file that does not load and validate cleanly.
-Write errors go to stderr and exit with code 2.
+CLI write errors go to stderr and exit with code 2. TUI add/edit errors stay in
+the form; a TUI delete error shows as a checklist note.
 
 ## What it updates
 
