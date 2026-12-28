@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 	"unicode"
@@ -173,12 +172,4 @@ func skipOSCSeq(s string, i int) int {
 		i++
 	}
 	return i
-}
-
-// elapsedText formats a duration as whole seconds, e.g. "3s".
-func elapsedText(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	return fmt.Sprintf("%ds", int(d.Seconds()))
 }

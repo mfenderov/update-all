@@ -248,8 +248,18 @@ func TestEnterWithNoneSelectedStays(t *testing.T) {
 	if m.phase != phaseChecklist {
 		t.Fatalf("phase = %v, want checklist after enter with nothing selected", m.phase)
 	}
-	if !strings.Contains(viewText(m), "nothing selected") {
-		t.Errorf("view lacks 'nothing selected' note:\n%s", viewText(m))
+	if m.noteKind != noteWarn {
+		t.Errorf("nothing selected noteKind = %v, want noteWarn", m.noteKind)
+	}
+	raw := viewText(m)
+	if !strings.Contains(raw, "nothing selected") {
+		t.Errorf("view lacks 'nothing selected' note:\n%s", raw)
+	}
+	if !strings.Contains(raw, warnStyle.Render(m.note)) {
+		t.Errorf("nothing selected note not warnStyle:\n%q", raw)
+	}
+	if strings.Contains(raw, errorStyle.Render(m.note)) {
+		t.Errorf("nothing selected note rendered as error:\n%q", raw)
 	}
 }
 
@@ -285,7 +295,7 @@ func TestChecklistSelectedCountAndUnavailableReason(t *testing.T) {
 
 	view := viewText(m)
 	for _, want := range []string{
-		"2/2 selected",
+		"2/2 selected · 2 unavailable",
 		"codex (unavailable: package-manager install)",
 		"missing-tool (unavailable)",
 	} {
@@ -304,7 +314,7 @@ func TestChecklistSelectedCountAndUnavailableReason(t *testing.T) {
 	}
 
 	m, _ = sendKey(m, specialKey(tea.KeySpace))
-	if !strings.Contains(viewText(m), "1/2 selected") {
+	if !strings.Contains(viewText(m), "1/2 selected · 2 unavailable") {
 		t.Errorf("view after unchecking brew missing %q:\n%s", "1/2 selected", viewText(m))
 	}
 }
@@ -459,6 +469,12 @@ func TestChecklistCustomMarkerAndHints(t *testing.T) {
 	}
 	if strings.Contains(plain, "(interactive)") {
 		t.Errorf("compact view should omit (interactive):\n%s", plain)
+	}
+	if !strings.Contains(plain, "(i)") {
+		t.Errorf("compact view missing short (i) interactive marker:\n%s", plain)
+	}
+	if !strings.Contains(plain, "enter start") || !strings.Contains(plain, "q quit") {
+		t.Errorf("compact hints missing enter start or q quit:\n%s", plain)
 	}
 
 	// Back at default width, moving clears the note and toggles custom hints.
@@ -759,8 +775,14 @@ func TestSudoPreflight(t *testing.T) {
 	if len(m.selected) != 0 {
 		t.Errorf("selected = %v after sudo failure, want empty", m.selected)
 	}
+	if m.noteKind != noteError {
+		t.Errorf("sudo failure noteKind = %v, want noteError", m.noteKind)
+	}
 	if !strings.Contains(viewText(m), "sudo authentication failed") {
 		t.Errorf("view lacks sudo failure note:\n%s", viewText(m))
+	}
+	if !strings.Contains(viewText(m), errorStyle.Render("sudo authentication failed")) {
+		t.Errorf("sudo failure note not errorStyle:\n%q", viewText(m))
 	}
 
 	// Success path on a fresh model: enter again, then nil-error done -> running.

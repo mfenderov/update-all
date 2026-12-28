@@ -217,8 +217,15 @@ func TestTUIAddValidationErrorsStayInForm(t *testing.T) {
 			if m.form.err != tc.want {
 				t.Fatalf("form err = %q, want %q", m.form.err, tc.want)
 			}
-			if !strings.Contains(stripANSI(viewText(m)), tc.want) {
-				t.Errorf("form view missing error %q:\n%s", tc.want, stripANSI(viewText(m)))
+			if m.noteKind != noteNone {
+				t.Errorf("form validation set checklist noteKind = %v, want noteNone", m.noteKind)
+			}
+			raw := viewText(m)
+			if !strings.Contains(stripANSI(raw), tc.want) {
+				t.Errorf("form view missing error %q:\n%s", tc.want, stripANSI(raw))
+			}
+			if !strings.Contains(raw, errorStyle.Render(tc.want)) {
+				t.Errorf("form error %q not rendered with errorStyle:\n%q", tc.want, raw)
 			}
 			if len(store.adds) != 0 {
 				t.Errorf("store.Add calls = %d, want 0", len(store.adds))
@@ -257,9 +264,19 @@ func TestTUIAddUnavailableCustomShowsRowAndNote(t *testing.T) {
 	if m.note != wantNote {
 		t.Fatalf("note = %q, want %q", m.note, wantNote)
 	}
-	plain := stripANSI(viewText(m))
+	if m.noteKind != noteWarn {
+		t.Errorf("added unavailable noteKind = %v, want noteWarn", m.noteKind)
+	}
+	raw := viewText(m)
+	plain := stripANSI(raw)
 	if !strings.Contains(plain, wantNote) {
 		t.Errorf("view missing note %q:\n%s", wantNote, plain)
+	}
+	if !strings.Contains(raw, warnStyle.Render(wantNote)) {
+		t.Errorf("added unavailable note not warnStyle:\n%q", raw)
+	}
+	if strings.Contains(raw, errorStyle.Render(wantNote)) {
+		t.Errorf("added unavailable note rendered as error:\n%q", raw)
 	}
 	if !strings.Contains(plain, "(unavailable: missing command: missing)") {
 		t.Errorf("view missing unavailable reason:\n%s", plain)
@@ -427,9 +444,15 @@ func TestTUIEditRefusals(t *testing.T) {
 	if m.note != "edit built-ins in YAML (run update-all init)" {
 		t.Fatalf("built-in e note = %q, want %q", m.note, "edit built-ins in YAML (run update-all init)")
 	}
+	if m.noteKind != noteInfo {
+		t.Errorf("built-in e noteKind = %v, want noteInfo", m.noteKind)
+	}
 	plain := stripANSI(viewText(m))
 	if !strings.Contains(plain, "edit built-ins in YAML (run update-all init)") {
 		t.Errorf("view missing built-in edit note:\n%s", plain)
+	}
+	if strings.Contains(viewText(m), errorStyle.Render(m.note)) {
+		t.Errorf("built-in edit note rendered with errorStyle:\n%q", viewText(m))
 	}
 
 	refusals := []struct {
@@ -452,9 +475,15 @@ func TestTUIEditRefusals(t *testing.T) {
 		if m.note != tc.note {
 			t.Fatalf("%s e note = %q, want %q", tc.id, m.note, tc.note)
 		}
+		if m.noteKind != noteInfo {
+			t.Errorf("%s e noteKind = %v, want noteInfo", tc.id, m.noteKind)
+		}
 		plain = stripANSI(viewText(m))
 		if !strings.Contains(plain, tc.note) {
 			t.Errorf("%s view missing note %q:\n%s", tc.id, tc.note, plain)
+		}
+		if strings.Contains(viewText(m), errorStyle.Render(tc.note)) {
+			t.Errorf("%s note rendered as error:\n%q", tc.id, viewText(m))
 		}
 	}
 	if len(store.updates) != 0 {
@@ -471,6 +500,12 @@ func TestTUIEditRefusals(t *testing.T) {
 	}
 	if m.note != "set enabled: false in YAML" {
 		t.Fatalf("built-in d note = %q, want %q", m.note, "set enabled: false in YAML")
+	}
+	if m.noteKind != noteInfo {
+		t.Errorf("built-in d noteKind = %v, want noteInfo", m.noteKind)
+	}
+	if strings.Contains(viewText(m), errorStyle.Render(m.note)) {
+		t.Errorf("built-in delete note rendered with errorStyle:\n%q", viewText(m))
 	}
 }
 
@@ -558,8 +593,14 @@ func TestTUIDeleteConfirmCancelAndConfirm(t *testing.T) {
 	if m.note != "disk full" {
 		t.Fatalf("remove error note = %q, want %q", m.note, "disk full")
 	}
+	if m.noteKind != noteError {
+		t.Errorf("remove error noteKind = %v, want noteError", m.noteKind)
+	}
 	if !strings.Contains(stripANSI(viewText(m)), "disk full") {
 		t.Errorf("view missing remove error note:\n%s", stripANSI(viewText(m)))
+	}
+	if !strings.Contains(viewText(m), errorStyle.Render("disk full")) {
+		t.Errorf("remove error note not errorStyle:\n%q", viewText(m))
 	}
 	if got := strings.Join(rowIDs(m.rows), ","); got != "brew,a,b,c" {
 		t.Errorf("rows after failed remove = %s, want unchanged", got)

@@ -10,7 +10,10 @@ var (
 	titleStyle  = lipgloss.NewStyle().Bold(true)
 	cursorStyle = lipgloss.NewStyle().Bold(true)
 	dimStyle    = lipgloss.NewStyle().Faint(true).Foreground(lipgloss.Color("240"))
+	infoStyle   = lipgloss.NewStyle()
+	warnStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	errorStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("1"))
+
 	okStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	failedStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("1"))
 	paneStyle   = lipgloss.NewStyle().

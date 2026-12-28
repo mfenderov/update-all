@@ -156,7 +156,7 @@ func (m Model) openAddForm() (tea.Model, tea.Cmd) {
 	m.form = newForm(false, updater.Section{}, m.width)
 	m.confirm = nil
 	m.phase = phaseForm
-	m.note = ""
+	m.clearNote()
 	return m, nil
 }
 
@@ -164,7 +164,7 @@ func (m Model) openEditForm(sec updater.Section) (tea.Model, tea.Cmd) {
 	m.form = newForm(true, sec, m.width)
 	m.confirm = nil
 	m.phase = phaseForm
-	m.note = ""
+	m.clearNote()
 	return m, nil
 }
 
@@ -174,14 +174,14 @@ func (m Model) handleChecklistEdit() (tea.Model, tea.Cmd) {
 	}
 	row := m.rows[m.cursor]
 	if row.sec.Source != updater.SourceCustom {
-		m.note = "edit built-ins in YAML (run update-all init)"
+		m.setInfo("edit built-ins in YAML (run update-all init)")
 		return m, nil
 	}
 	if !row.sec.Editable {
 		if row.sec.EditBlock == "" {
-			m.note = "edit in YAML"
+			m.setInfo("edit in YAML")
 		} else {
-			m.note = "edit in YAML: " + row.sec.EditBlock
+			m.setInfo("edit in YAML: " + row.sec.EditBlock)
 		}
 		return m, nil
 	}
@@ -194,13 +194,13 @@ func (m Model) handleChecklistDelete() (tea.Model, tea.Cmd) {
 	}
 	row := m.rows[m.cursor]
 	if row.sec.Source != updater.SourceCustom {
-		m.note = "set enabled: false in YAML"
+		m.setInfo("set enabled: false in YAML")
 		return m, nil
 	}
 	m.confirm = &confirmState{confirmID: row.sec.ID, origRow: m.cursor}
 	m.form = nil
 	m.phase = phaseConfirm
-	m.note = ""
+	m.clearNote()
 	return m, nil
 }
 
@@ -217,7 +217,7 @@ func (m Model) updateFormKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.form = nil
 		m.phase = phaseChecklist
-		m.note = ""
+		m.clearNote()
 		return m, nil
 	case "enter":
 		return m.saveForm()
@@ -289,7 +289,7 @@ func (m Model) saveForm() (tea.Model, tea.Cmd) {
 	m.rows = rebuildChecklistRows(sections, checked)
 	m.form = nil
 	m.phase = phaseChecklist
-	m.note = ""
+	m.clearNote()
 	if idx := m.rowIndexByID(id); idx >= 0 {
 		m.cursor = idx
 	} else {
@@ -298,7 +298,7 @@ func (m Model) saveForm() (tea.Model, tea.Cmd) {
 	m.offset = adjustOffset(0, m.cursor, m.checklistCapacity(), len(m.rows))
 	if !f.editing {
 		if idx := m.rowIndexByID(id); idx >= 0 && !m.rows[idx].available {
-			m.note = fmt.Sprintf("added %s (unavailable: %s)", id, m.rows[idx].reason)
+			m.setWarn(fmt.Sprintf("added %s (unavailable: %s)", id, m.rows[idx].reason))
 		}
 	}
 	return m, nil
@@ -313,7 +313,7 @@ func (m Model) updateConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	default:
 		m.confirm = nil
 		m.phase = phaseChecklist
-		m.note = ""
+		m.clearNote()
 		return m, nil
 	}
 }
@@ -328,14 +328,14 @@ func (m Model) performDelete() (tea.Model, tea.Cmd) {
 	if err != nil {
 		m.confirm = nil
 		m.phase = phaseChecklist
-		m.note = err.Error()
+		m.setError(err.Error())
 		return m, nil
 	}
 	checked := m.checkedByID()
 	m.rows = rebuildChecklistRows(sections, checked)
 	m.confirm = nil
 	m.phase = phaseChecklist
-	m.note = ""
+	m.clearNote()
 	m.cursor = clampRow(c.origRow, len(m.rows))
 	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.rows))
 	return m, nil

@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/mfenderov/update-all/v2/internal/format"
 	"github.com/mfenderov/update-all/v2/internal/updater"
 )
 
@@ -53,13 +54,20 @@ func (m Model) logHeight() int {
 }
 
 func (m Model) summaryLogHeight() int {
-	if m.compact() {
-		return 1
-	}
 	return clampInt(m.height/3, 3, 12)
 }
 
-func (m Model) checklistCapacity() int { return clampInt(m.height-6, 1, 10000) }
+func (m Model) checklistCapacity() int {
+	// Fixed lines: header, blank, blank after rows, preview, hints, count.
+	reserved := 6
+	if m.note != "" {
+		reserved++
+	}
+	if m.confirm != nil {
+		reserved++
+	}
+	return clampInt(m.height-reserved, 1, 10000)
+}
 
 func (m Model) runningCapacity() int {
 	reserved := 6
@@ -162,30 +170,93 @@ func (m Model) checklistView() string {
 	lines := []string{m.header(), ""}
 	lines = append(lines, m.checklistRows()...)
 	lines = append(lines, "")
+	lines = append(lines, m.previewLine())
 	if m.note != "" {
-		lines = append(lines, errorStyle.Render(truncateShort(m.note, m.width)))
+		lines = append(lines, m.noteStyle().Render(truncateShort(m.note, m.width)))
 	}
 	if m.confirm != nil {
 		prompt := "delete " + m.confirm.confirmID + "? y/n"
 		lines = append(lines, dimStyle.Render(truncateShort(prompt, m.width)))
 	}
 	lines = append(lines, dimStyle.Render(m.checklistHints()))
-	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), m.availableCount())
-	lines = append(lines, dimStyle.Render(truncateShort(count, m.width)))
+	lines = append(lines, dimStyle.Render(m.checklistCountLine()))
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
+}
+
+func (m Model) previewText() string {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
+		return ""
+	}
+	return sectionPreview(m.rows[m.cursor].sec)
+}
+
+func sectionPreview(sec updater.Section) string {
+	steps := strings.Join(sec.Steps, " · ")
+	if sec.Interactive != nil {
+		if steps == "" {
+			return "interactive"
+		}
+		return "interactive: " + steps
+	}
+	if steps == "" {
+		return "runs: Go-managed section"
+	}
+	return "runs: " + steps
+}
+
+func (m Model) previewLine() string {
+	return dimStyle.Render(truncateShort(m.previewText(), m.width))
+}
+
+func (m Model) noteStyle() lipgloss.Style {
+	switch m.noteKind {
+	case noteInfo:
+		return infoStyle
+	case noteWarn:
+		return warnStyle
+	case noteError:
+		return errorStyle
+	default:
+		return errorStyle
+	}
+}
+
+// checklistWindow returns the visible row offset and count for current cursor.
+func (m Model) checklistWindow() (offset, visible int) {
+	total := len(m.rows)
+	if total == 0 {
+		return 0, 0
+	}
+	cap := m.checklistCapacity()
+	offset = adjustOffset(m.offset, m.cursor, cap, total)
+	return offset, minInt(cap, total-offset)
 }
 
 func (m Model) checklistRows() []string {
 	if len(m.rows) == 0 {
 		return []string{dimStyle.Render("(no available sections)")}
 	}
-	offset := adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.rows))
-	end := minInt(offset+m.checklistCapacity(), len(m.rows))
-	rows := make([]string, 0, end-offset)
-	for i := offset; i < end; i++ {
+	offset, visible := m.checklistWindow()
+	rows := make([]string, 0, visible)
+	for i := offset; i < offset+visible; i++ {
 		rows = append(rows, m.checklistRow(i))
 	}
 	return rows
+}
+
+func (m Model) checklistCountLine() string {
+	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), m.availableCount())
+	if unavailable := len(m.rows) - m.availableCount(); unavailable > 0 {
+		count += fmt.Sprintf(" · %d unavailable", unavailable)
+	}
+	offset, visible := m.checklistWindow()
+	if above := offset; above > 0 {
+		count += fmt.Sprintf(" · ↑%d more", above)
+	}
+	if below := len(m.rows) - offset - visible; below > 0 {
+		count += fmt.Sprintf(" · ↓%d more", below)
+	}
+	return truncateShort(count, m.width)
 }
 
 func (m Model) checklistRow(i int) string {
@@ -202,25 +273,16 @@ func (m Model) checklistRow(i int) string {
 			box = "[x]"
 		}
 		prefix = marker + box + " "
-		if row.sec.Interactive != nil && !m.compact() {
-			suffix += " (interactive)"
-		}
-		if row.sec.Source == updater.SourceCustom {
-			suffix += " (custom)"
-		}
-		shortSuffix = suffix
+		suffix = m.rowMarkers(row.sec)
+		shortSuffix = m.rowShortMarkers(row.sec)
 	} else {
 		prefix = marker + "    "
-		customSuffix := ""
-		if row.sec.Source == updater.SourceCustom {
-			customSuffix = " (custom)"
-		}
-		shortSuffix = " (unavailable)" + customSuffix
 		suffix = " (unavailable"
 		if row.reason != "" {
 			suffix += ": " + row.reason
 		}
-		suffix += ")" + customSuffix
+		suffix += ")" + m.rowMarkers(row.sec)
+		shortSuffix = " (unavailable)" + m.rowShortMarkers(row.sec)
 	}
 	text := fitChecklistRow(prefix, label, suffix, shortSuffix, m.width)
 	if !row.available {
@@ -230,6 +292,34 @@ func (m Model) checklistRow(i int) string {
 		text = cursorStyle.Render(text)
 	}
 	return text
+}
+
+// rowMarkers returns the full row suffix markers in display order.
+func (m Model) rowMarkers(sec updater.Section) string {
+	return m.markerString(sec, true)
+}
+
+// rowShortMarkers drops the optional interactive marker when width is tight.
+func (m Model) rowShortMarkers(sec updater.Section) string {
+	return m.markerString(sec, false)
+}
+
+func (m Model) markerString(sec updater.Section, includeInteractive bool) string {
+	var b strings.Builder
+	if includeInteractive && sec.Interactive != nil {
+		if m.compact() {
+			b.WriteString(" (i)")
+		} else {
+			b.WriteString(" (interactive)")
+		}
+	}
+	if sec.Sudo {
+		b.WriteString(" (sudo)")
+	}
+	if sec.Source == updater.SourceCustom {
+		b.WriteString(" (custom)")
+	}
+	return b.String()
 }
 
 // fitChecklistRow truncates the label so the suffix (markers such as
@@ -255,12 +345,47 @@ func fitChecklistRow(prefix, label, suffix, shortSuffix string, width int) strin
 }
 
 func (m Model) checklistHints() string {
-	hints := "↑/↓ move  space toggle  a all  enter start  n add"
-	if m.cursorOnCustom() {
-		hints += "  e edit  d delete"
+	const (
+		fullBase   = "↑/↓ move  space toggle  a all  enter start  n add"
+		fullCustom = "  e edit  d delete"
+		medBase    = "↑↓ move  space toggle  a all  enter start  n add"
+		medCustom  = "  e edit  d delete"
+		narrowBase = "↑↓ space  enter start"
+		narrowEdit = "  e/d"
+		hintQuit   = "  q quit"
+		shortest   = "enter start  q quit"
+	)
+	custom := m.cursorOnCustom()
+	switch {
+	case m.width >= 78:
+		hints := fullBase
+		if custom {
+			hints += fullCustom
+		}
+		return truncateShort(hints+hintQuit, m.width)
+	case m.width >= 50:
+		if custom {
+			candidate := medBase + medCustom + hintQuit
+			if lipgloss.Width(candidate) <= m.width {
+				return candidate
+			}
+		}
+		candidate := medBase + hintQuit
+		if lipgloss.Width(candidate) <= m.width {
+			return candidate
+		}
 	}
-	hints += "  q quit"
-	return truncateShort(hints, m.width)
+	if custom {
+		candidate := narrowBase + narrowEdit + hintQuit
+		if lipgloss.Width(candidate) <= m.width {
+			return candidate
+		}
+	}
+	candidate := narrowBase + hintQuit
+	if lipgloss.Width(candidate) > m.width {
+		candidate = shortest
+	}
+	return truncateShort(candidate, m.width)
 }
 
 func (m Model) cursorOnCustom() bool {
@@ -279,8 +404,19 @@ func (m Model) runningView() string {
 	if !m.compact() {
 		lines = append(lines, m.logPane())
 	}
-	lines = append(lines, dimStyle.Render(truncateShort("ctrl+c cancel  pgup/pgdown scroll", m.width)))
+	lines = append(lines, dimStyle.Render(truncateShort(m.runningHints(), m.width)))
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
+}
+
+func (m Model) runningHints() string {
+	hints := "ctrl+c cancel"
+	if !m.compact() {
+		hints += "  pgup/pgdn scroll"
+	}
+	if !m.followTail {
+		hints += "  · scrolled — pgdown to follow"
+	}
+	return hints
 }
 
 func (m Model) doneCount() int {
@@ -306,9 +442,12 @@ func (m Model) progressLine() string {
 
 func (m Model) overallElapsed() string {
 	if m.startedAt.IsZero() {
-		return "0s"
+		return format.Duration(0)
 	}
-	return elapsedText(time.Since(m.startedAt))
+	if !m.finishedAt.IsZero() {
+		return format.Duration(m.finishedAt.Sub(m.startedAt))
+	}
+	return format.Duration(time.Since(m.startedAt))
 }
 
 func (m Model) runningRows() []string {
@@ -339,7 +478,7 @@ func (m Model) runningRow(i int) string {
 func (m Model) rowStatus(i int) string {
 	if !m.isFinished(i) {
 		if i == m.current {
-			return m.spinner.View() + " running"
+			return strings.TrimRight(m.spinner.View(), " ") + " running"
 		}
 		return "○ queued"
 	}
@@ -351,14 +490,14 @@ func (m Model) rowStatus(i int) string {
 func (m Model) rowSuffix(i int) string {
 	suffix := ""
 	if m.isFinished(i) {
-		suffix = " (" + elapsedText(m.durations[i]) + ")"
+		suffix = " (" + format.Duration(m.durations[i]) + ")"
 		if m.results[i].Note != "" && !m.compact() {
 			suffix += " — " + m.results[i].Note
 		}
 		return suffix
 	}
 	if i == m.current {
-		return " (" + elapsedText(time.Since(m.sectionStartedAt)) + ")"
+		return " (" + format.Duration(time.Since(m.sectionStartedAt)) + ")"
 	}
 	return suffix
 }
@@ -384,19 +523,36 @@ func (m Model) logPane() string {
 // --- summary view --------------------------------------------------------
 
 func (m Model) summaryView() string {
-	lines := []string{m.header(), m.countsLine(), ""}
+	lines := []string{m.header(), dimStyle.Render(m.countsLine()), ""}
 	failed := m.failedIndexes()
-	if len(failed) == 0 {
-		lines = append(lines, "all done — no failures")
-	} else {
+	compactLog := m.showLog && len(failed) > 0 && m.compact()
+	switch {
+	case len(failed) == 0:
+		lines = append(lines, okStyle.Render(truncateShort("all done — no failures", m.width)))
+	case compactLog:
+		lines = append(lines, m.summaryLogPane(failed))
+	default:
 		lines = append(lines, m.failedRows(failed)...)
 	}
 	lines = append(lines, "")
 	if m.showLog && len(failed) > 0 && !m.compact() {
 		lines = append(lines, m.summaryLogPane(failed))
 	}
-	lines = append(lines, dimStyle.Render(truncateShort("↑/↓ select  enter log  q quit", m.width)))
+	lines = append(lines, dimStyle.Render(m.summaryHints(failed)))
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
+}
+
+func (m Model) summaryHints(failed []int) string {
+	var hints string
+	switch {
+	case len(failed) == 0:
+		hints = "enter/q quit"
+	case m.showLog:
+		hints = "↑/↓ select  enter hide log  pgup/pgdn scroll  q quit"
+	default:
+		hints = "↑/↓ select  enter show log  q quit"
+	}
+	return truncateShort(hints, m.width)
 }
 
 func (m Model) countsLine() string {

@@ -38,6 +38,15 @@ const (
 	phaseConfirm
 )
 
+type noteKind int
+
+const (
+	noteNone noteKind = iota
+	noteInfo
+	noteWarn
+	noteError
+)
+
 // Messages produced while a run is in flight.
 type lineMsg struct {
 	index int
@@ -83,6 +92,7 @@ type Model struct {
 
 	phase        phase
 	note         string
+	noteKind     noteKind
 	width        int
 	height       int
 	quitting     bool
@@ -109,6 +119,7 @@ type Model struct {
 	cancel              context.CancelFunc
 	events              chan runMsg
 	startedAt           time.Time
+	finishedAt          time.Time
 	sectionStartedAt    time.Time
 	followTail          bool
 	runViewport         viewport.Model
@@ -153,6 +164,22 @@ func newViewport(width, height int) viewport.Model {
 	vp := viewport.New(viewport.WithWidth(maxInt(width, 1)), viewport.WithHeight(maxInt(height, 1)))
 	vp.SoftWrap = true
 	return vp
+}
+
+// --- notes ---------------------------------------------------------------
+
+func (m *Model) setNote(text string, kind noteKind) {
+	m.note = text
+	m.noteKind = kind
+}
+
+func (m *Model) setInfo(text string)  { m.setNote(text, noteInfo) }
+func (m *Model) setWarn(text string)  { m.setNote(text, noteWarn) }
+func (m *Model) setError(text string) { m.setNote(text, noteError) }
+
+func (m *Model) clearNote() {
+	m.note = ""
+	m.noteKind = noteNone
 }
 
 func sectionAvailability(sec updater.Section) (bool, string) {
@@ -325,8 +352,8 @@ func (m *Model) moveCursor(delta int) {
 	}
 	n := len(m.rows)
 	m.cursor = ((m.cursor+delta)%n + n) % n
+	m.clearNote()
 	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), n)
-	m.note = ""
 }
 
 func (m *Model) toggleCurrent() {
@@ -338,7 +365,7 @@ func (m *Model) toggleCurrent() {
 		return
 	}
 	row.checked = !row.checked
-	m.note = ""
+	m.clearNote()
 }
 
 func (m *Model) toggleAll() {
@@ -356,7 +383,7 @@ func (m *Model) toggleAll() {
 			m.rows[i].checked = !all
 		}
 	}
-	m.note = ""
+	m.clearNote()
 }
 
 func (m Model) availableCount() int {
@@ -394,10 +421,10 @@ func (m Model) selectedSections() []updater.Section {
 func (m *Model) confirmStart() tea.Cmd {
 	selected := m.selectedSections()
 	if len(selected) == 0 {
-		m.note = "nothing selected — toggle at least one section"
+		m.setWarn("nothing selected — toggle at least one section")
 		return nil
 	}
-	m.note = ""
+	m.clearNote()
 	if updater.RequiresSudo(selected) {
 		m.awaitingSudo = true
 		return m.execFn(exec.Command("sudo", "-v"), func(err error) tea.Msg {
@@ -413,12 +440,12 @@ func (m *Model) handleSudoDone(msg sudoDoneMsg) tea.Cmd {
 	}
 	m.awaitingSudo = false
 	if msg.err != nil {
-		m.note = "sudo authentication failed"
+		m.setError("sudo authentication failed")
 		return nil
 	}
 	selected := m.selectedSections()
 	if len(selected) == 0 {
-		m.note = "nothing selected — toggle at least one section"
+		m.setWarn("nothing selected — toggle at least one section")
 		return nil
 	}
 	return m.beginRun(selected)
@@ -440,6 +467,7 @@ func (m *Model) beginRun(selected []updater.Section) tea.Cmd {
 	m.followTail = true
 	m.awaitingInteractive = false
 	m.startedAt = time.Now()
+	m.finishedAt = time.Time{}
 	m.runCtx, m.cancel = context.WithCancel(m.parentContext())
 	return m.startCurrentSection()
 }
@@ -535,6 +563,7 @@ func (m *Model) recordResult(index int, result updater.Result) {
 
 func (m *Model) finishRun() {
 	m.phase = phaseSummary
+	m.finishedAt = time.Now()
 	m.awaitingInteractive = false
 	m.failCursor = 0
 	m.showLog = false
@@ -551,6 +580,7 @@ func (m *Model) cancelRun() {
 	}
 	m.failCurrentAndRest()
 	m.phase = phaseSummary
+	m.finishedAt = time.Now()
 	m.awaitingInteractive = false
 	m.failCursor = 0
 	m.showLog = false
@@ -678,14 +708,17 @@ func (m *Model) syncSummaryViewport() {
 	failed := m.failedIndexes()
 	if len(failed) == 0 {
 		m.summaryViewport.SetContent("")
+		m.summaryViewport.GotoBottom()
 		return
 	}
 	index := failed[clampInt(m.failCursor, 0, len(failed)-1)]
 	if index < 0 || index >= len(m.logs) {
 		m.summaryViewport.SetContent("")
+		m.summaryViewport.GotoBottom()
 		return
 	}
 	m.summaryViewport.SetContent(joinLines(m.logs[index]))
+	m.summaryViewport.GotoBottom()
 }
 
 func (m *Model) scrollSummaryViewport(msg tea.KeyPressMsg) {
