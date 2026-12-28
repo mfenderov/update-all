@@ -10,39 +10,6 @@ import (
 
 const sdkmanInitCommand = `source "$SDKMAN_DIR/bin/sdkman-init.sh" || exit 1; sdkman_auto_answer=true; sdk "$1"`
 
-// toolSections returns the tool sections in canonical order.
-func toolSections() []Section {
-	return []Section{
-		commandSection("uv", "uv",
-			commandStep("uv", "self", "update"),
-			commandStep("uv", "tool", "upgrade", "--all"),
-		),
-		commandSection("gh-extensions", "gh",
-			commandStep("gh", "extension", "upgrade", "--all"),
-		),
-		commandSection("pipx", "pipx",
-			commandStep("pipx", "upgrade-all"),
-		),
-		availableSection("cloudflared", toolAvailable("cloudflared"),
-			Step{Name: "cloudflared", Args: []string{"update"}, OKCodes: []int{0, 11}},
-		),
-		commandSection("rclone", "rclone",
-			commandStep("rclone", "selfupdate"),
-		),
-		commandSection("arduino", "arduino-cli",
-			commandStep("arduino-cli", "update"),
-			commandStep("arduino-cli", "upgrade", "--run-post-install"),
-		),
-		sdkmanSection(),
-		availableSection("cargo-packages", cargoPackagesAvailable,
-			commandStep("cargo", "install-update", "-a"),
-		),
-		commandSection("go-tools", "gup",
-			commandStep("gup", "update"),
-		),
-	}
-}
-
 // availableSection builds a section with custom availability and fixed steps.
 func availableSection(id string, available func() (bool, string), steps ...Step) Section {
 	return Section{
@@ -131,6 +98,12 @@ func parseConfigLine(line string) (string, string, bool) {
 	value = strings.TrimSpace(value)
 	value = strings.Trim(value, `"'`)
 	return key, value, true
+}
+
+func cargoPackagesSection() Section {
+	return availableSection("cargo-packages", cargoPackagesAvailable,
+		commandStep("cargo", "install-update", "-a"),
+	)
 }
 
 func cargoPackagesAvailable() (bool, string) {

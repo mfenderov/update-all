@@ -11,15 +11,6 @@ func All() []Section {
 	return allFor(runtime.GOOS)
 }
 
-// allFor returns every section in canonical order for goos.
-func allFor(goos string) []Section {
-	sections := coreSections()
-	sections = append(sections, agentSections()...)
-	sections = append(sections, toolSections()...)
-	sections = append(sections, osSections(goos)...)
-	return sections
-}
-
 // toolAvailable reports whether name is on PATH. Missing tools carry no reason.
 func toolAvailable(name string) func() (bool, string) {
 	return func() (bool, string) {

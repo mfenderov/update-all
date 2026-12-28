@@ -1,0 +1,105 @@
+version: 1
+sections:
+  - id: brew
+    require: brew
+    steps:
+      - run: brew update
+      - run: brew upgrade
+      - run: brew cleanup
+  - id: oh-my-zsh
+    special: oh-my-zsh
+  - id: npm
+    require: npm
+    steps:
+      - run: npm install -g npm
+      - run: npm update -g
+  - id: pnpm
+    require: pnpm
+    steps:
+      - run: pnpm self-update
+      - run: pnpm update -g
+  - id: bun
+    require: bun
+    steps:
+      - run: bun upgrade
+        best_effort: true
+      - run: bun update -g
+  - id: rustup
+    require: rustup
+    steps:
+      - run: rustup update
+  - id: opencode
+    require: opencode
+    steps:
+      - run: opencode update
+      - run: opencode plugin update
+  - id: opencode-service
+    special: opencode-service
+  - id: claude
+    special: claude
+  - id: pi
+    require: pi
+    steps:
+      - run: pi update --all
+      - run: pi update --models
+  - id: copilot
+    require: copilot
+    steps:
+      - run: copilot update
+      - run: copilot plugin marketplace update
+        best_effort: true
+      - run: copilot plugin update --all
+  - id: crush-providers
+    require: crush
+    steps:
+      - run: crush update-providers
+      - run: crush update-providers --source=hyper
+  - id: codex
+    special: codex
+  - id: cursor-agent
+    require: cursor-agent
+    steps:
+      - run: cursor-agent update
+  - id: antigravity-cli
+    require: agy
+    steps:
+      - run: agy update
+  - id: hermes-agent
+    require: hermes
+    steps:
+      - run: hermes update
+  - id: uv
+    require: uv
+    steps:
+      - run: uv self update
+      - run: uv tool upgrade --all
+  - id: gh-extensions
+    require: gh
+    steps:
+      - run: gh extension upgrade --all
+  - id: pipx
+    require: pipx
+    steps:
+      - run: pipx upgrade-all
+  - id: cloudflared
+    require: cloudflared
+    steps:
+      - run: cloudflared update
+        ok_codes: [11]
+  - id: rclone
+    require: rclone
+    steps:
+      - run: rclone selfupdate
+  - id: arduino
+    require: arduino-cli
+    steps:
+      - run: arduino-cli update
+      - run: arduino-cli upgrade --run-post-install
+  - id: sdkman
+    special: sdkman
+  - id: cargo-packages
+    special: cargo-packages
+  - id: go-tools
+    require: gup
+    steps:
+      - run: gup update

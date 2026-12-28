@@ -7,38 +7,6 @@ import (
 	"path/filepath"
 )
 
-// coreSections returns the core sections in canonical order.
-func coreSections() []Section {
-	return []Section{
-		commandSection("brew", "brew",
-			commandStep("brew", "update"),
-			commandStep("brew", "upgrade"),
-			commandStep("brew", "cleanup"),
-		),
-		ohMyZshSection(),
-		commandSection("npm", "npm",
-			commandStep("npm", "install", "-g", "npm"),
-			commandStep("npm", "update", "-g"),
-		),
-		commandSection("pnpm", "pnpm",
-			commandStep("pnpm", "self-update"),
-			commandStep("pnpm", "update", "-g"),
-		),
-		commandSection("bun", "bun",
-			Step{Name: "bun", Args: []string{"upgrade"}, BestEffort: true},
-			commandStep("bun", "update", "-g"),
-		),
-		commandSection("rustup", "rustup",
-			commandStep("rustup", "update"),
-		),
-		commandSection("opencode", "opencode",
-			commandStep("opencode", "update"),
-			commandStep("opencode", "plugin", "update"),
-		),
-		opencodeServiceSection(),
-	}
-}
-
 func ohMyZshSection() Section {
 	return Section{
 		ID:    "oh-my-zsh",

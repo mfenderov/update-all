@@ -59,38 +59,6 @@ func (b *cappedBuffer) didOverflow() bool {
 	return b.overflow
 }
 
-// agentSections returns the agent sections in canonical order.
-func agentSections() []Section {
-	return []Section{
-		claudeSection(),
-		commandSection("pi", "pi",
-			commandStep("pi", "update", "--all"),
-			commandStep("pi", "update", "--models"),
-		),
-		commandSection("copilot", "copilot",
-			commandStep("copilot", "update"),
-			Step{Name: "copilot", Args: []string{"plugin", "marketplace", "update"}, BestEffort: true},
-			commandStep("copilot", "plugin", "update", "--all"),
-		),
-		commandSection("crush-providers", "crush",
-			commandStep("crush", "update-providers"),
-			commandStep("crush", "update-providers", "--source=hyper"),
-		),
-		availableSection("codex", codexAvailable,
-			commandStep("codex", "update"),
-		),
-		commandSection("cursor-agent", "cursor-agent",
-			commandStep("cursor-agent", "update"),
-		),
-		commandSection("antigravity-cli", "agy",
-			commandStep("agy", "update"),
-		),
-		commandSection("hermes-agent", "hermes",
-			commandStep("hermes", "update"),
-		),
-	}
-}
-
 func claudeSection() Section {
 	return Section{
 		ID:        "claude",
@@ -168,6 +136,10 @@ func combineResults(first, second Result) Result {
 		return Result{Status: StatusCurrent}
 	}
 	return Result{Status: StatusOK}
+}
+
+func codexSection() Section {
+	return availableSection("codex", codexAvailable, commandStep("codex", "update"))
 }
 
 func codexAvailable() (bool, string) {
