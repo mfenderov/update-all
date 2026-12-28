@@ -1,5 +1,13 @@
 package updater
 
+// AddInput is the input for adding or replacing a custom section.
+type AddInput struct {
+	ID      string
+	Label   string
+	Require string
+	Steps   []string
+}
+
 // ConfigDoc is the YAML schema version 1 document.
 type ConfigDoc struct {
 	Version  int           `yaml:"version"`
