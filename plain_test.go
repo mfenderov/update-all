@@ -144,6 +144,7 @@ func TestPlainSudoSkipAtCanonicalPosition(t *testing.T) {
 	calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
 	aptRan := false
 	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
 	apt.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
 		aptRan = true
 		return updater.Result{Status: updater.StatusOK}
@@ -175,9 +176,9 @@ func TestPlainSudoSkipAtCanonicalPosition(t *testing.T) {
 
 func TestPlainSudoOKRunsOSSection(t *testing.T) {
 	calls := stubSudoCheck(t, nil)
-	out, code := runPlainForTest(context.Background(), []updater.Section{
-		fakeSection("apt", true, updater.Result{Status: updater.StatusOK}),
-	})
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	out, code := runPlainForTest(context.Background(), []updater.Section{apt})
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
 	}
@@ -186,6 +187,48 @@ func TestPlainSudoOKRunsOSSection(t *testing.T) {
 	}
 	assertContainsLine(t, out, "━━━ apt ━━━")
 	assertContainsLine(t, out, "✓ apt ok (0s)")
+}
+
+func TestPlainSudoSkipUsesSudoField(t *testing.T) {
+	t.Run("apt ID without Sudo runs without preflight", func(t *testing.T) {
+		calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+		out, code := runPlainForTest(context.Background(), []updater.Section{
+			fakeSection("apt", true, updater.Result{Status: updater.StatusOK}),
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
+		}
+		if *calls != 0 {
+			t.Fatalf("sudo preflight calls = %d, want 0", *calls)
+		}
+		assertContainsLine(t, out, "━━━ apt ━━━")
+		assertContainsLine(t, out, "✓ apt ok (0s)")
+	})
+
+	t.Run("custom ID with Sudo is skipped", func(t *testing.T) {
+		calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+		customRan := false
+		custom := fakeSection("custom", true, updater.Result{Status: updater.StatusOK})
+		custom.Sudo = true
+		custom.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+			customRan = true
+			return updater.Result{Status: updater.StatusOK}
+		}
+		out, code := runPlainForTest(context.Background(), []updater.Section{custom})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
+		}
+		if *calls != 1 {
+			t.Fatalf("sudo preflight calls = %d, want 1", *calls)
+		}
+		if customRan {
+			t.Fatal("custom sudo section must not run when sudo preflight fails")
+		}
+		assertContainsLine(t, out, "– custom skipped: needs sudo (no terminal)")
+		if strings.Contains(out, "━━━ custom ━━━") {
+			t.Fatalf("sudo-skipped section must not print a header:\n%s", out)
+		}
+	})
 }
 
 func TestPlainNoSudoCheckWithoutOSSection(t *testing.T) {

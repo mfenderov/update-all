@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +136,100 @@ func TestRunStepsContinuesAfterFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("marker file missing: %v", err)
+	}
+}
+
+func TestShellStepRunsWithStubOnlyPath(t *testing.T) {
+	env := newStubEnv(t)
+	env.installStub(t, "brew", "")
+	res := RunSteps(context.Background(), func(string) {}, Step{Name: "brew", Shell: "brew update"})
+	if res.Status != StatusOK {
+		t.Fatalf("status = %v", res.Status)
+	}
+	assertLog(t, env.logPath, "brew update")
+}
+
+func TestRunStepsRecordsFirstFailureMetadata(t *testing.T) {
+	env := newStubEnv(t)
+	env.installStub(t, "flaky", "exit 7")
+	env.installStub(t, "later", "")
+	res := RunSteps(context.Background(), func(string) {},
+		Step{Name: "flaky", Shell: "flaky update"},
+		Step{Name: "later", Shell: "later run"},
+	)
+	if res.Status != StatusFailed || res.Failure == nil {
+		t.Fatalf("res = %+v", res)
+	}
+	if res.Failure.StepIndex != 0 || res.Failure.Command != "flaky update" {
+		t.Fatalf("failure = %+v", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 7 {
+		t.Fatalf("exit = %v", res.Failure.ExitCode)
+	}
+	assertLog(t, env.logPath, "flaky update", "later run")
+}
+
+func TestRunStepsKeepsFirstRequiredFailure(t *testing.T) {
+	env := newStubEnv(t)
+	env.installStub(t, "first", "exit 3")
+	env.installStub(t, "second", "exit 4")
+	res := RunSteps(context.Background(), func(string) {},
+		Step{Name: "first", Shell: "first run"},
+		Step{Name: "second", Shell: "second run"},
+	)
+	if res.Failure == nil || res.Failure.StepIndex != 0 || res.Failure.Command != "first run" {
+		t.Fatalf("failure = %+v, want first step", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 3 {
+		t.Fatalf("exit = %v, want 3", res.Failure.ExitCode)
+	}
+	assertLog(t, env.logPath, "first run", "second run")
+}
+
+func TestShellStepBestEffortWarningUsesStepName(t *testing.T) {
+	env := newStubEnv(t)
+	env.installStub(t, "bun", `if [ "$1" = upgrade ]; then exit 1; fi`)
+	var lines []string
+	res := RunSteps(context.Background(), func(line string) { lines = append(lines, line) },
+		Step{Name: "bun", Shell: "bun upgrade", BestEffort: true},
+		Step{Name: "bun", Shell: "bun update -g"},
+	)
+	if res.Status != StatusOK || res.Failure != nil {
+		t.Fatalf("res = %+v, want OK without failure metadata", res)
+	}
+	if !slices.Contains(lines, "warning: bun: exit status 1") {
+		t.Fatalf("lines = %q, want bun warning", lines)
+	}
+	assertLog(t, env.logPath, "bun upgrade", "bun update -g")
+}
+
+func TestStepAfterBestEffortFailureKeepsItsIndex(t *testing.T) {
+	env := newStubEnv(t)
+	env.installStub(t, "warn", "exit 1")
+	env.installStub(t, "bad", "exit 3")
+	res := RunSteps(context.Background(), func(string) {},
+		Step{Name: "warn", Shell: "warn x", BestEffort: true},
+		Step{Name: "bad", Shell: "bad y"},
+	)
+	if res.Failure == nil || res.Failure.StepIndex != 1 || res.Failure.Command != "bad y" {
+		t.Fatalf("failure = %+v, want step 1 bad y", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 3 {
+		t.Fatalf("exit = %v, want 3", res.Failure.ExitCode)
+	}
+}
+
+func TestRunStepsStartErrorHasNoExitCode(t *testing.T) {
+	newStubEnv(t)
+	res := RunSteps(context.Background(), func(string) {}, Step{Name: "does-not-exist"})
+	if res.Status != StatusFailed || res.Failure == nil {
+		t.Fatalf("res = %+v, want failed with failure metadata", res)
+	}
+	if res.Failure.StepIndex != 0 || res.Failure.Command != "does-not-exist" {
+		t.Fatalf("failure = %+v", res.Failure)
+	}
+	if res.Failure.ExitCode != nil {
+		t.Fatalf("ExitCode = %d, want nil for start error", *res.Failure.ExitCode)
 	}
 }
 

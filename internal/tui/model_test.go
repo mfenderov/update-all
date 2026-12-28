@@ -439,10 +439,12 @@ func TestSummaryEnterQuitsOnAllPass(t *testing.T) {
 }
 
 func TestSudoPreflight(t *testing.T) {
+	apt := testAvailableSection("apt")
+	apt.Sudo = true
 	rec := &testExecRecorder{}
 	m := NewModel(Options{
 		Version:  "test",
-		Sections: []updater.Section{testAvailableSection("apt")},
+		Sections: []updater.Section{apt},
 		Exec:     rec.exec,
 	})
 
@@ -480,7 +482,7 @@ func TestSudoPreflight(t *testing.T) {
 	rec2 := &testExecRecorder{}
 	m2 := NewModel(Options{
 		Version:  "test",
-		Sections: []updater.Section{testAvailableSection("apt")},
+		Sections: []updater.Section{apt},
 		Exec:     rec2.exec,
 	})
 	m2, _ = sendKey(m2, specialKey(tea.KeyEnter))

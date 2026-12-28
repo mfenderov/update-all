@@ -31,10 +31,26 @@ func (s Status) String() string {
 	}
 }
 
+// Source identifies where a section was declared.
+type Source string
+
+const (
+	SourceBuiltin Source = "builtin"
+	SourceCustom  Source = "custom"
+)
+
+// Failure describes the first required step failure in a section.
+type Failure struct {
+	StepIndex int    // 0-based step index within the section
+	Command   string // command display string
+	ExitCode  *int   // process exit code; nil for start errors or cancellation
+}
+
 // Result is the final outcome of a section.
 type Result struct {
-	Status Status
-	Note   string
+	Status  Status
+	Note    string
+	Failure *Failure
 }
 
 // Emit receives one sanitized output line from a running section.
@@ -47,6 +63,14 @@ type Section struct {
 	Available   func() (bool, string)
 	Run         func(ctx context.Context, emit Emit) Result
 	Interactive func() *exec.Cmd
+
+	Sudo      bool
+	Source    Source
+	Platform  []string
+	Require   string
+	Steps     []string
+	Editable  bool
+	EditBlock string
 }
 
 // RunEvent is emitted while Run executes sections. Result is set only on

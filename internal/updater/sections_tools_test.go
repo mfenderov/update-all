@@ -76,8 +76,18 @@ func TestCloudflaredExitCodes(t *testing.T) {
 			}
 
 			res := sec.Run(context.Background(), func(string) {})
-			if res != tt.result {
+			if res.Status != tt.result.Status || res.Note != tt.result.Note {
 				t.Fatalf("Run() = %+v, want %+v", res, tt.result)
+			}
+			if tt.result.Status == StatusFailed {
+				if res.Failure == nil || res.Failure.StepIndex != 0 || res.Failure.Command != "cloudflared update" {
+					t.Fatalf("Failure = %+v, want step 0 cloudflared update", res.Failure)
+				}
+				if res.Failure.ExitCode == nil || *res.Failure.ExitCode != tt.code {
+					t.Fatalf("Failure.ExitCode = %v, want %d", res.Failure.ExitCode, tt.code)
+				}
+			} else if res.Failure != nil {
+				t.Fatalf("Failure = %+v, want nil", res.Failure)
 			}
 			assertLog(t, env.logPath, "cloudflared update")
 		})

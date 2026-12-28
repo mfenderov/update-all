@@ -155,7 +155,8 @@ func isUpdatableClaudePlugin(id string) bool {
 }
 
 // combineResults merges two sequential results, keeping the first required
-// failure and preserving Current only when both results are Current.
+// failure (including its Failure metadata) and preserving Current only when
+// both results are Current.
 func combineResults(first, second Result) Result {
 	if first.Status == StatusFailed {
 		return first

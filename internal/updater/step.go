@@ -22,8 +22,9 @@ const (
 
 // Step describes one command in a section.
 type Step struct {
-	Name       string // executable name/path
-	Args       []string
+	Name       string   // executable name/path, or display name for shell steps
+	Args       []string // ignored when Shell is non-empty
+	Shell      string   // when non-empty, runs via /bin/sh -c
 	Env        []string // extra KEY=VALUE entries appended to os.Environ()
 	OKCodes    []int    // extra success codes; 0 is always success
 	OKPatterns []string // non-zero exit whose combined output contains one => StatusCurrent
@@ -38,15 +39,15 @@ func RunSteps(ctx context.Context, emit Emit, steps ...Step) Result {
 		emit = func(string) {}
 	}
 	acc := newStepAccumulator(len(steps))
-	for _, step := range steps {
+	for i, step := range steps {
 		if ctx.Err() != nil {
 			return cancelled()
 		}
-		res := runStep(ctx, emit, step)
+		res, code := runStep(ctx, emit, step)
 		if ctx.Err() != nil {
 			return cancelled()
 		}
-		acc.record(step, res, emit)
+		acc.record(i, step, res, code, emit)
 	}
 	return acc.result()
 }
@@ -121,6 +122,7 @@ func cancelled() Result {
 
 type stepAccumulator struct {
 	firstFailure string
+	failure      *Failure
 	failed       bool
 	allCurrent   bool
 }
@@ -129,17 +131,17 @@ func newStepAccumulator(count int) *stepAccumulator {
 	return &stepAccumulator{allCurrent: count > 0}
 }
 
-func (a *stepAccumulator) record(step Step, res Result, emit Emit) {
+func (a *stepAccumulator) record(index int, step Step, res Result, exitCode *int, emit Emit) {
 	switch res.Status {
 	case StatusFailed:
-		a.recordFailure(step, res.Note, emit)
+		a.recordFailure(index, step, res.Note, exitCode, emit)
 	case StatusCurrent:
 	default:
 		a.allCurrent = false
 	}
 }
 
-func (a *stepAccumulator) recordFailure(step Step, note string, emit Emit) {
+func (a *stepAccumulator) recordFailure(index int, step Step, note string, exitCode *int, emit Emit) {
 	a.allCurrent = false
 	if step.BestEffort {
 		emit("warning: " + step.Name + ": " + note)
@@ -148,12 +150,17 @@ func (a *stepAccumulator) recordFailure(step Step, note string, emit Emit) {
 	if !a.failed {
 		a.failed = true
 		a.firstFailure = note
+		a.failure = &Failure{
+			StepIndex: index,
+			Command:   stepCommand(step),
+			ExitCode:  exitCode,
+		}
 	}
 }
 
 func (a *stepAccumulator) result() Result {
 	if a.failed {
-		return Result{Status: StatusFailed, Note: a.firstFailure}
+		return Result{Status: StatusFailed, Note: a.firstFailure, Failure: a.failure}
 	}
 	if a.allCurrent {
 		return Result{Status: StatusCurrent}
@@ -161,7 +168,17 @@ func (a *stepAccumulator) result() Result {
 	return Result{Status: StatusOK}
 }
 
-func runStep(ctx context.Context, emit Emit, step Step) Result {
+func stepCommand(step Step) string {
+	if step.Shell != "" {
+		return step.Shell
+	}
+	if len(step.Args) == 0 {
+		return step.Name
+	}
+	return step.Name + " " + strings.Join(step.Args, " ")
+}
+
+func runStep(ctx context.Context, emit Emit, step Step) (Result, *int) {
 	cmd := newCommand(ctx, step)
 	writer := &lineWriter{emit: emit}
 	cmd.Stdout = writer
@@ -170,17 +187,22 @@ func runStep(ctx context.Context, emit Emit, step Step) Result {
 	err := cmd.Run()
 	writer.Flush()
 	if ctx.Err() != nil {
-		return cancelled()
+		return cancelled(), nil
 	}
 	status := classify(exitCode(err), writer.outputString(), step.OKCodes, step.OKPatterns)
 	if status == StatusFailed {
-		return Result{Status: StatusFailed, Note: errorNote(err)}
+		return Result{Status: StatusFailed, Note: errorNote(err)}, exitCodePointer(err)
 	}
-	return Result{Status: status}
+	return Result{Status: status}, nil
 }
 
 func newCommand(ctx context.Context, step Step) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, step.Name, step.Args...)
+	var cmd *exec.Cmd
+	if step.Shell != "" {
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", step.Shell)
+	} else {
+		cmd = exec.CommandContext(ctx, step.Name, step.Args...)
+	}
 	if len(step.Env) > 0 {
 		cmd.Env = append(os.Environ(), step.Env...)
 	}
@@ -197,11 +219,19 @@ func exitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
+	if code := exitCodePointer(err); code != nil {
+		return *code
 	}
 	return -1
+}
+
+func exitCodePointer(err error) *int {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return nil
+	}
+	code := exitErr.ExitCode()
+	return &code
 }
 
 func errorNote(err error) string {

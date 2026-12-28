@@ -65,8 +65,8 @@ func sectionAvailable(sec updater.Section) bool {
 	return available
 }
 
-// sudoSkippedSections reports the OS section IDs to skip because sudo would
-// need a password and there is no terminal to prompt on.
+// sudoSkippedSections reports the section IDs to skip because sudo would need
+// a password and there is no terminal to prompt on.
 func sudoSkippedSections(ctx context.Context, chosen []updater.Section) map[string]bool {
 	skipped := map[string]bool{}
 	if !updater.RequiresSudo(chosen) {
@@ -76,7 +76,7 @@ func sudoSkippedSections(ctx context.Context, chosen []updater.Section) map[stri
 		return skipped
 	}
 	for _, sec := range chosen {
-		if sec.ID == "apt" || sec.ID == "softwareupdate" {
+		if sec.Sudo {
 			skipped[sec.ID] = true
 		}
 	}

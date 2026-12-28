@@ -95,9 +95,14 @@ func TestBunGlobalUpdateFailureFailsSection(t *testing.T) {
 	sec := sectionByID(t, allFor("linux"), "bun")
 
 	res := sec.Run(context.Background(), func(string) {})
-	want := Result{Status: StatusFailed, Note: "exit status 1"}
-	if res != want {
-		t.Fatalf("Run() = %+v, want %+v", res, want)
+	if res.Status != StatusFailed || res.Note != "exit status 1" {
+		t.Fatalf("Run() = %+v, want Failed with exit status 1", res)
+	}
+	if res.Failure == nil || res.Failure.StepIndex != 1 || res.Failure.Command != "bun update -g" {
+		t.Fatalf("Failure = %+v, want step 1 bun update -g", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+		t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
 	}
 	assertLog(t, env.logPath, "bun upgrade", "bun update -g")
 }
@@ -174,9 +179,15 @@ func TestOhMyZshPluginFailureStillRunsLaterPlugins(t *testing.T) {
 	res := sec.Run(context.Background(), func(line string) {
 		lines = append(lines, line)
 	})
-	want := Result{Status: StatusFailed, Note: "exit status 1"}
-	if res != want {
-		t.Fatalf("Run() = %+v, want %+v", res, want)
+	if res.Status != StatusFailed || res.Note != "exit status 1" {
+		t.Fatalf("Run() = %+v, want Failed with exit status 1", res)
+	}
+	wantCommand := "git -C " + first + " pull --ff-only"
+	if res.Failure == nil || res.Failure.StepIndex != 1 || res.Failure.Command != wantCommand {
+		t.Fatalf("Failure = %+v, want step 1 %q", res.Failure, wantCommand)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+		t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
 	}
 	if !slices.Contains(lines, "upgrade-marker") {
 		t.Fatalf("emitted lines = %q, want upgrade-marker", lines)

@@ -91,9 +91,14 @@ func TestAptPartialFailureStillAttemptsAllSteps(t *testing.T) {
 	sec := sectionByID(t, allFor("linux"), "apt")
 
 	res := sec.Run(context.Background(), func(string) {})
-	want := Result{Status: StatusFailed, Note: "exit status 1"}
-	if res != want {
-		t.Fatalf("Run() = %+v, want %+v", res, want)
+	if res.Status != StatusFailed || res.Note != "exit status 1" {
+		t.Fatalf("Run() = %+v, want Failed with exit status 1", res)
+	}
+	if res.Failure == nil || res.Failure.StepIndex != 0 || res.Failure.Command != "sudo apt update" {
+		t.Fatalf("Failure = %+v, want step 0 sudo apt update", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+		t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
 	}
 	assertLog(t, env.logPath,
 		"sudo apt update",
@@ -161,12 +166,49 @@ func TestReleaseUpgradeIsInteractive(t *testing.T) {
 	}
 }
 
+func TestOSSectionsMetadata(t *testing.T) {
+	tests := []struct {
+		goos    string
+		id      string
+		require string
+		sudo    bool
+	}{
+		{goos: "linux", id: "apt", require: "apt", sudo: true},
+		{goos: "linux", id: "release-upgrade", require: "do-release-upgrade", sudo: false},
+		{goos: "darwin", id: "softwareupdate", require: "softwareupdate", sudo: true},
+		{goos: "darwin", id: "mas", require: "mas", sudo: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			sec := sectionByID(t, allFor(tt.goos), tt.id)
+			if sec.Source != SourceBuiltin {
+				t.Fatalf("Source = %q, want %q", sec.Source, SourceBuiltin)
+			}
+			if !slices.Equal(sec.Platform, []string{tt.goos}) {
+				t.Fatalf("Platform = %q, want [%q]", sec.Platform, tt.goos)
+			}
+			if sec.Require != tt.require {
+				t.Fatalf("Require = %q, want %q", sec.Require, tt.require)
+			}
+			if sec.Sudo != tt.sudo {
+				t.Fatalf("Sudo = %v, want %v", sec.Sudo, tt.sudo)
+			}
+			if sec.Editable {
+				t.Fatal("Editable = true, want false")
+			}
+		})
+	}
+}
+
 func TestRequiresSudo(t *testing.T) {
 	apt := sectionByID(t, allFor("linux"), "apt")
 	releaseUpgrade := sectionByID(t, allFor("linux"), "release-upgrade")
 	softwareUpdate := sectionByID(t, allFor("darwin"), "softwareupdate")
 	mas := sectionByID(t, allFor("darwin"), "mas")
 	brew := sectionByID(t, allFor("linux"), "brew")
+	fakeAptNoSudo := Section{ID: "apt", Sudo: false}
+	customSudo := Section{ID: "custom", Sudo: true}
 
 	tests := []struct {
 		name     string
@@ -177,6 +219,8 @@ func TestRequiresSudo(t *testing.T) {
 		{name: "softwareupdate", sections: []Section{softwareUpdate}, want: true},
 		{name: "mas and brew", sections: []Section{mas, brew}, want: false},
 		{name: "release-upgrade", sections: []Section{releaseUpgrade}, want: false},
+		{name: "fake apt without sudo", sections: []Section{fakeAptNoSudo}, want: false},
+		{name: "custom with sudo", sections: []Section{customSudo}, want: true},
 		{name: "none", sections: nil, want: false},
 	}
 

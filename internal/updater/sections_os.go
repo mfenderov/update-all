@@ -7,25 +7,34 @@ func osSections(goos string) []Section {
 	switch goos {
 	case "linux":
 		return []Section{
-			commandSection("apt", "apt",
+			withOSMetadata(commandSection("apt", "apt",
 				commandStep("sudo", "apt", "update"),
 				commandStep("sudo", "apt", "full-upgrade", "-y"),
 				commandStep("sudo", "apt", "autoremove", "-y"),
-			),
-			releaseUpgradeSection(),
+			), goos, "apt", true),
+			withOSMetadata(releaseUpgradeSection(), goos, "do-release-upgrade", false),
 		}
 	case "darwin":
 		return []Section{
-			commandSection("softwareupdate", "softwareupdate",
+			withOSMetadata(commandSection("softwareupdate", "softwareupdate",
 				commandStep("sudo", "softwareupdate", "-i", "-a"),
-			),
-			commandSection("mas", "mas",
+			), goos, "softwareupdate", true),
+			withOSMetadata(commandSection("mas", "mas",
 				commandStep("mas", "upgrade"),
-			),
+			), goos, "mas", false),
 		}
 	default:
 		return nil
 	}
+}
+
+func withOSMetadata(sec Section, goos, require string, sudo bool) Section {
+	sec.Source = SourceBuiltin
+	sec.Platform = []string{goos}
+	sec.Require = require
+	sec.Sudo = sudo
+	sec.Editable = false
+	return sec
 }
 
 func releaseUpgradeSection() Section {
@@ -43,7 +52,7 @@ func releaseUpgradeSection() Section {
 // check.
 func RequiresSudo(sections []Section) bool {
 	for _, sec := range sections {
-		if sec.ID == "apt" || sec.ID == "softwareupdate" {
+		if sec.Sudo {
 			return true
 		}
 	}

@@ -185,9 +185,14 @@ esac`)
 		sec := sectionByID(t, allFor("linux"), "claude")
 
 		res := sec.Run(context.Background(), func(string) {})
-		want := Result{Status: StatusFailed, Note: "exit status 1"}
-		if res != want {
-			t.Fatalf("Run() = %+v, want %+v", res, want)
+		if res.Status != StatusFailed || res.Note != "exit status 1" {
+			t.Fatalf("Run() = %+v, want Failed with exit status 1", res)
+		}
+		if res.Failure == nil || res.Failure.StepIndex != 0 || res.Failure.Command != "claude plugin update -y a@market" {
+			t.Fatalf("Failure = %+v, want step 0 claude plugin update -y a@market", res.Failure)
+		}
+		if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+			t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
 		}
 		assertLog(t, env.logPath,
 			"claude update",
@@ -208,9 +213,14 @@ fi`)
 	sec := sectionByID(t, allFor("linux"), "claude")
 
 	res := sec.Run(context.Background(), func(string) {})
-	want := Result{Status: StatusFailed, Note: "exit status 1"}
-	if res != want {
-		t.Fatalf("Run() = %+v, want %+v", res, want)
+	if res.Status != StatusFailed || res.Note != "exit status 1" {
+		t.Fatalf("Run() = %+v, want Failed with exit status 1", res)
+	}
+	if res.Failure == nil || res.Failure.StepIndex != 0 || res.Failure.Command != "claude update" {
+		t.Fatalf("Failure = %+v, want step 0 claude update", res.Failure)
+	}
+	if res.Failure.ExitCode == nil || *res.Failure.ExitCode != 1 {
+		t.Fatalf("Failure.ExitCode = %v, want 1", res.Failure.ExitCode)
 	}
 	assertLog(t, env.logPath,
 		"claude update",
@@ -218,6 +228,22 @@ fi`)
 		"claude plugin list --json",
 		"claude plugin update -y keep@market",
 	)
+}
+
+func TestCombineResultsPreservesFailure(t *testing.T) {
+	exit := 2
+	failed := Result{
+		Status:  StatusFailed,
+		Note:    "exit status 2",
+		Failure: &Failure{StepIndex: 1, Command: "claude plugin update -y x@market", ExitCode: &exit},
+	}
+
+	if got := combineResults(failed, Result{Status: StatusOK}); got != failed {
+		t.Fatalf("combineResults(failed, ok) = %+v, want %+v", got, failed)
+	}
+	if got := combineResults(Result{Status: StatusOK}, failed); got != failed {
+		t.Fatalf("combineResults(ok, failed) = %+v, want %+v", got, failed)
+	}
 }
 
 func TestClaudeMalformedJSONIsNotFailure(t *testing.T) {
