@@ -174,7 +174,7 @@ func (m Model) handleChecklistEdit() (tea.Model, tea.Cmd) {
 	}
 	row := m.rows[m.cursor]
 	if row.sec.Source != updater.SourceCustom {
-		m.note = "built-in sections cannot be edited"
+		m.note = "edit built-ins in YAML (run update-all init)"
 		return m, nil
 	}
 	if !row.sec.Editable {
@@ -194,7 +194,7 @@ func (m Model) handleChecklistDelete() (tea.Model, tea.Cmd) {
 	}
 	row := m.rows[m.cursor]
 	if row.sec.Source != updater.SourceCustom {
-		m.note = "disable built-in sections in YAML"
+		m.note = "set enabled: false in YAML"
 		return m, nil
 	}
 	m.confirm = &confirmState{confirmID: row.sec.ID, origRow: m.cursor}

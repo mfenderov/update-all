@@ -70,7 +70,8 @@ On a terminal, the checklist lists available sections first, then unavailable
 sections. Unavailable rows are dimmed, have no checkbox, and show
 `(unavailable)` with the reason when there is one, for example
 `(unavailable: missing command: my-tool)`. The cursor can move to unavailable
-rows. Custom sections show `(custom)`. Disabled sections are omitted.
+rows. Custom sections show `(custom)`. Disabled sections are omitted from the
+checklist; use `update-all list --all` to see them.
 
 The keys are:
 
@@ -93,13 +94,17 @@ The keys are:
 - `e` edits a custom section only when it is simple: one step, one single-line
   command, and no `env`, `ok_codes`, `ok_patterns`, `best_effort`, `sudo`, or
   `interactive`. For other custom sections, a note points to the YAML file,
-  for example `edit in YAML: env`. Built-in sections cannot be edited.
+  for example `edit in YAML: env`. Built-in sections cannot be edited in the
+  TUI; `e` on a built-in row shows
+  `edit built-ins in YAML (run update-all init)`.
 - `d` deletes a custom section after a `delete <id>? y/n` prompt. `y` deletes.
   Any other key cancels, except `ctrl+c` quits. Built-in sections cannot be
-  deleted; the note tells you to disable them in YAML.
+  deleted; `d` on a built-in row shows `set enabled: false in YAML`.
 - In the form, `tab` / `shift+tab` or `↑` / `↓` move between fields, `enter`
   saves, and `esc` cancels. In edit mode the ID is locked. `require` and
-  `platform` are read-only. Edit them and advanced fields in the YAML file.
+  `platform` are read-only. Edit them, `enabled`, and advanced fields in the
+  YAML file. To edit built-in defaults, run `update-all init` to materialize
+  the full defaults in YAML, then edit that file.
 
 Unavailable custom rows can be edited when simple, or deleted. If a new
 section is unavailable, the checklist shows a note with the reason.
@@ -111,9 +116,11 @@ any section failed or the run was cancelled. It is 0 if no section failed.
 
 ### Operating system updates and `sudo`
 
-Operating system sections are selected by default. They run last. Custom
-sections can set `sudo: true` to use the same `sudo` preflight and skip
-behavior as operating system sections.
+Operating system sections are selected by default. They run last. The OS
+defaults (`apt`, `release-upgrade`, `softwareupdate`, `mas`) are embedded YAML
+sections; override them by ID in YAML like any other declarative built-in (see
+What it updates). Custom sections can set `sudo: true` to use the same `sudo`
+preflight and skip behavior as operating system sections.
 
 On a terminal, if a selected section needs `sudo`, `update-all` runs `sudo -v`
 first, with the terminal attached. If authentication fails, the run does not
@@ -140,6 +147,7 @@ Bare `update-all` has no flags. Use a subcommand for CLI use:
 | `update-all run [--json] [id...]` | Run default-selected sections, or named sections |
 | `update-all add <id> [--label LABEL] [--require COMMAND \| --no-require] [--run COMMAND]... [--force]` | Add a custom section, or replace one with `--force` |
 | `update-all remove <id>` | Remove a custom section |
+| `update-all init [--help]` | Write or update a full editable config with all built-in sections |
 | `update-all validate [--json]` | Validate the config file without running anything |
 | `update-all help [command]` | Show general help or help for one command |
 
@@ -165,10 +173,14 @@ Exit codes:
 #### `list`
 
 - Without `--all`: lists the current platform's effective sections (not
-  disabled), including unavailable sections.
-- With `--all`: also lists disabled built-ins and sections for other
-  platforms, including custom sections whose `platform` excludes the current
-  OS.
+  disabled), including unavailable sections. Plain `list` and `list --json`
+  are effective-only: disabled sections and sections for other platforms are
+  omitted. Built-in overrides show their effective label, platform, require,
+  steps, and flags in the built-in slot.
+- With `--all`: also lists disabled sections and sections for other platforms,
+  including built-ins and custom sections whose `platform` excludes the
+  current OS. The JSON shape is unchanged (the 12 fields shown below; there is
+  no separate override field).
 - Status precedence: `disabled`, `other-platform`, then `available` or
   `unavailable` with a reason. `available` is false for disabled and
   other-platform rows.
@@ -200,8 +212,8 @@ Exit codes:
 }
 ```
 
-`steps` is `[]` for built-in Go sections. `require` is `""` when there is no
-requirement. The exit code is 0 even when sections are unavailable.
+`steps` is `[]` for built-in special (Go) sections. `require` is `""` when
+there is no requirement. The exit code is 0 even when sections are unavailable.
 
 #### `run`
 
@@ -264,7 +276,8 @@ stderr.
   place using only the flags, and advanced fields (`platform`, `sudo`,
   `interactive`, `env`, `ok_codes`, `ok_patterns`, `best_effort`) reset to
   defaults.
-- Built-in IDs always fail, even with `--force`.
+- Built-in IDs always fail, even with `--force`. The error says to edit
+  built-ins in YAML or run `update-all init`.
 - Success prints `added <id>` or `replaced <id>` to stdout. Errors print to
   stderr and exit 2.
 
@@ -272,8 +285,43 @@ stderr.
 
 - Removes a custom section, including a section for another platform.
 - A missing ID or a built-in ID is an error with exit 2. The built-in message
-  says to disable built-ins in the config.
+  says built-ins cannot be removed; set `enabled: false` or remove its override
+  entry in YAML.
 - Success prints `removed <id>`.
+
+#### `init`
+
+`update-all init [--help]` writes a full editable config with every built-in
+section, or merges missing built-ins into an existing config. It has no
+`--json` output.
+
+- New config file: creates the file with every built-in entry in canonical
+  order. Declarative entries copy the embedded defaults (`label`, `platform`,
+  `require`, `sudo`, `interactive`, and `steps`). Go special sections are
+  written as `id` + `special` references. Every entry gets `enabled: true`.
+  The internal `os` field is never written. Prints `initialized <path>`.
+- Existing config file: validates the file first. An invalid file is an error
+  with exit 2 and is left untouched. A valid file is merged:
+  - Existing built-in entries keep their fields, edits, and `enabled` value
+    and move to their canonical built-in slots.
+  - Missing built-in entries are added at canonical slots with `enabled: true`,
+    or `enabled: false` if their ID is in the legacy `disabled` list.
+  - Custom sections keep their file order after the built-in entries.
+  - Legacy top-level `disabled` is migrated to `enabled: false` and removed:
+    an existing entry with explicit `enabled` keeps that value; an existing
+    entry without `enabled` gets `enabled: false`; a missing entry is added
+    with `enabled: false`. Effective enabled state is preserved.
+  - Prints `updated <path>`, with ` (added: id1, id2)` appended when built-in
+    entries were added (canonical order). A second run with nothing missing
+    prints `updated <path>` and writes identical bytes.
+- Writes use canonical YAML and the same atomic and symlink rules as other
+  mutations. Errors print to stderr and exit 2.
+- Materialized entries are frozen user overrides. `init` has no baseline
+  tracking: a built-in copied by `init` keeps the written definition until you
+  edit or delete its entry. Delete the entry to return to the current embedded
+  default. Built-ins missing from the file (including new built-ins added by a
+  later version) use the current embedded default automatically; rerun
+  `update-all init` to materialize them.
 
 #### `validate`
 
@@ -299,11 +347,11 @@ macOS. There is no CLI flag and no custom environment variable for the path.
 
 If the path cannot be resolved because neither `XDG_CONFIG_HOME` nor `HOME`
 is set, every command except `help` prints an error to stderr and exits with
-code 2. A missing config file means no custom sections and no disabled
-built-ins. `update-all` loads and validates the config before it shows the
-TUI or runs a command. Read, parse, or validation errors go to stderr with
-the config path (and the YAML line when available), exit with code 2, and
-nothing runs.
+code 2. A missing config file means the embedded built-in defaults are used
+unchanged: no overrides, no custom sections, and no disabled built-ins.
+`update-all` loads and validates the config before it shows the TUI or runs a
+command. Read, parse, or validation errors go to stderr with the config path
+(and the YAML line when available), exit with code 2, and nothing runs.
 
 If the config path is a symlink, writes resolve the target and update the
 target file, so the symlink stays intact. A dangling symlink is a config
@@ -313,9 +361,19 @@ error.
 
 ```yaml
 version: 1
-disabled:
-  - mas
 sections:
+  - id: brew
+    enabled: true
+    require: brew
+    steps:
+      - run: brew update
+      - run: brew upgrade
+      - run: brew cleanup --prune=7
+  - id: claude
+    special: claude
+    enabled: true
+  - id: mas
+    enabled: false
   - id: my-tool
     label: My Tool
     platform: [linux, darwin]
@@ -335,28 +393,64 @@ sections:
 Top-level fields:
 
 - `version` required; must be `1`.
-- `disabled` optional list of built-in section IDs. Only built-ins can be
-  disabled. Any built-in ID from either platform is valid; disabling a
-  built-in for the other platform has no effect. Duplicate IDs are errors.
-  Custom section IDs in `disabled` are errors. Disabled sections are omitted
-  from the effective section list.
-- `sections` optional ordered list of custom sections. Order is preserved.
-  Duplicate IDs are errors. A custom ID that equals any built-in ID on either
-  platform is an error. Built-ins cannot be overridden; disable them or leave
-  them enabled.
+- `disabled` optional legacy list of built-in section IDs. Only built-ins can
+  be listed. Any built-in ID from either platform is valid; listing a built-in
+  for the other platform has no effect. Duplicate IDs are errors. Custom
+  section IDs in `disabled` are errors. Prefer per-section `enabled: false`.
+  Precedence: an entry's explicit `enabled` wins; when a built-in entry omits
+  `enabled`, membership in `disabled` applies to it. `update-all init` migrates
+  this list to `enabled: false` and clears `disabled`.
+- `sections` optional ordered list of section entries. Entries can be built-in
+  overrides, custom sections, or both. Duplicate IDs are errors. Built-in
+  entries resolve in their canonical built-in slots; custom sections keep their
+  file order. A built-in ID missing from this list uses the embedded default.
+
+Built-in overrides (entries whose `id` is a built-in ID on either platform):
+
+- Toggle-only: only `id` and optional `enabled`. Inherits the embedded built-in
+  definition (or the Go special for special built-ins). Use it to keep or
+  disable a built-in without copying its commands, for example `- id: mas` with
+  `enabled: false`.
+- Full declarative override: `id` plus a declarative body (`steps`, or
+  `interactive: true` with one step, and normal section fields). Replaces the
+  embedded body, stays `source: builtin` in the built-in slot, and OS built-ins
+  stay last. Omitted `platform` inherits the embedded built-in's platform (for
+  example `platform: [linux]` for `apt`). Other omitted fields use normal
+  defaults: `require` empty means always available, `label` defaults to `id`,
+  `sudo: false`, `interactive: false`. Explicit `enabled` wins over legacy
+  `disabled`; an omitted `enabled` still falls back to `disabled` for that ID.
+- Special reference: `id` + `special` with the same name + optional `enabled`,
+  and no other fields. Valid only for the known Go special sections:
+  `oh-my-zsh`, `opencode-service`, `claude`, `codex`, `sdkman`, and
+  `cargo-packages`. A mismatched `special`, unknown special name, or any extra
+  field (including `steps`, `require`, `label`, `platform`, `sudo`, or
+  `interactive`) is an error.
+- Partial overrides are errors: for example `label` only, `require` without
+  steps, or `platform` without steps. The message is
+  `section "<id>": built-in override needs steps, a matching special, or only enabled`.
+- A custom section ID cannot use `special` or `os`.
 
 Section fields:
 
-- `id` required; must match `^[a-z0-9][a-z0-9._-]*$`.
+- `id` required; must match `^[a-z0-9][a-z0-9._-]*$`. A built-in ID declares an
+  override as above; any other ID declares a custom section (steps required;
+  `special` and `os` rejected).
+- `enabled` optional bool; default `true`. `enabled: false` disables a built-in
+  or custom section without deleting its entry. Disabled sections are omitted
+  from effective runs, the TUI, and plain `list`/`list --json`; `list --all`
+  shows them as `disabled`. Explicit `enabled` wins over legacy `disabled`.
 - `label` optional; empty is treated as omitted; default is `id`.
-- `platform` optional non-empty list from `linux`, `darwin`; default is both.
-  A custom section whose platform excludes the current OS is omitted from
-  effective runs and the TUI, but still exists for `list --all`, `remove`,
-  validation, and ID collision checks.
+- `platform` optional non-empty list from `linux`, `darwin`; default is both
+  for custom sections, and the embedded built-in's platform for a full
+  built-in override that omits it. A section whose platform excludes the
+  current OS is omitted from effective runs and the TUI, but still exists for
+  `list --all`, `remove` (custom sections), validation, and ID collision
+  checks.
 - `require` optional command name or path; must not contain whitespace. The
   section is available when `exec.LookPath` finds the command. Otherwise it is
   unavailable with reason `missing command: <require>`. Omitted or empty means
-  the section is always available.
+  the section is always available. A full built-in override does not inherit
+  the embedded `require`; set it explicitly to keep the tool check.
 - `sudo` optional bool; default `false`. Uses the same terminal `sudo`
   preflight in the TUI and `sudo` skip in plain mode and `update-all run`.
   Rejected with `interactive: true`.
@@ -365,9 +459,15 @@ Section fields:
   runs them in the terminal. They must have exactly one step with a non-empty
   `run`, may set `env`, and must not set `best_effort`, `ok_codes`,
   `ok_patterns`, or `sudo`.
-- `steps` required non-empty list for non-interactive sections.
-- `special` is internal to embedded built-ins and rejected in the user
-  config.
+- `steps` required non-empty list for non-interactive sections that declare a
+  body (custom sections and full built-in overrides). Toggle-only built-in
+  entries omit `steps` and all other body fields.
+- `special` only valid as a special reference on a matching known special
+  built-in ID; rejected on custom sections and on full overrides.
+- `os` is internal to the embedded built-in data and rejected in the user
+  config. OS built-in IDs (`apt`, `release-upgrade`, `softwareupdate`, `mas`)
+  keep their OS placement automatically; a full override inherits the embedded
+  platform when `platform` is omitted.
 
 Step fields:
 
@@ -389,20 +489,30 @@ command inside the shell reports shell output plus exit 127, as in a shell.
 
 ### Writing the config
 
-The CLI (`add`, `remove`) and the TUI write the file atomically as canonical
-YAML: 2-space indent, field order `version`, `disabled`, `sections`, and a
-trailing newline. Comments and manual formatting are not preserved when the
-CLI or TUI rewrites the file. Manual editing remains supported.
+The CLI (`add`, `remove`), `update-all init`, and the TUI write the file
+atomically as canonical YAML: 2-space indent, trailing newline, top-level field
+order `version`, `disabled`, `sections`, and section field order `id`,
+`enabled`, `label`, `platform`, `require`, `sudo`, `interactive`, `special`,
+`steps` (the internal `os` field is never written). `init` writes explicit
+`enabled: true` on every default entry. Comments and manual formatting are not
+preserved when the CLI, `init`, or TUI rewrites the file. Manual editing
+remains supported. See `init` above for materialized defaults and merge
+semantics.
 
 The TUI can add and edit simple single-command custom sections. TUI edits
 change `label` and `command` and keep the section position, `require`, and
-`platform`. The TUI can delete any custom section shown in the checklist. To
-change `require` or `platform`, or to use advanced fields (`env`, `ok_codes`,
-`ok_patterns`, `best_effort`, `sudo`, `interactive`, multiple steps), edit the
-YAML file.
+`platform`. The TUI can delete any custom section shown in the checklist.
+Built-in sections are edited in YAML only: run `update-all init` to write the
+full editable defaults, edit the YAML file, and restart `update-all`. In the
+TUI, `e` on a built-in shows `edit built-ins in YAML (run update-all init)` and
+`d` shows `set enabled: false in YAML`. To change `require` or `platform`, to
+set `enabled`, to use built-in overrides, or to use advanced fields (`env`,
+`ok_codes`, `ok_patterns`, `best_effort`, `sudo`, `interactive`, multiple
+steps), edit the YAML file.
 
 Mutations refuse to change a file that does not load and validate cleanly.
-CLI write errors go to stderr and exit with code 2. TUI add/edit errors stay in
+`update-all init` refuses an invalid existing config without writing. CLI
+write errors go to stderr and exit with code 2. TUI add/edit errors stay in
 the form; a TUI delete error shows as a checklist note.
 
 ## What it updates
@@ -414,17 +524,28 @@ keep their own checks. All steps in a section run, even if an earlier step
 fails. A required step failure fails the section. Normal commands run with
 standard input closed, so they cannot wait for input.
 
-Simple built-in sections are embedded YAML data in
-`internal/updater/builtin.yaml`. Special built-ins stay in Go code:
-`oh-my-zsh`, `opencode-service`, `claude`, `codex`, `sdkman`, and
-`cargo-packages`. Operating system sections also stay in Go code: `apt`,
-`release-upgrade`, `softwareupdate`, and `mas`.
+All declarative built-in defaults are embedded YAML data in
+`internal/updater/builtin.yaml`, including the OS sections `apt`,
+`release-upgrade`, `softwareupdate`, and `mas`. OS sections carry an internal
+`os: true` flag in the embedded data (rejected in user config) so they stay
+last. Default IDs and commands are unchanged. Override any declarative
+built-in by ID in YAML, or materialize all defaults with `update-all init` and
+edit them.
+
+Special built-ins stay in Go code: `oh-my-zsh`, `opencode-service`, `claude`,
+`codex`, `sdkman`, and `cargo-packages`. Their Go logic cannot be edited in
+YAML. You can keep them (the default), disable them with `enabled: false` in a
+toggle-only or `special` reference entry, or replace one with a full
+declarative override with steps under the same ID.
 
 Effective order is:
 
-1. Built-in non-OS sections (table order, minus disabled sections).
-2. Custom sections in config order (current platform only).
-3. Operating system sections for the current OS (minus disabled sections).
+1. Built-in non-OS sections (canonical order, minus disabled sections;
+   overrides replace the entry in its slot).
+2. Custom sections in config order (current platform only, minus disabled
+   sections).
+3. Operating system sections for the current OS (canonical order, minus
+   disabled sections; overrides replace the entry in its slot).
 
 Operating system sections are always last.
 

@@ -424,11 +424,11 @@ func TestTUIEditRefusals(t *testing.T) {
 	if m.phase != phaseChecklist || m.form != nil {
 		t.Fatalf("built-in e entered phase %v, want checklist", m.phase)
 	}
-	if m.note != "built-in sections cannot be edited" {
-		t.Fatalf("built-in e note = %q, want %q", m.note, "built-in sections cannot be edited")
+	if m.note != "edit built-ins in YAML (run update-all init)" {
+		t.Fatalf("built-in e note = %q, want %q", m.note, "edit built-ins in YAML (run update-all init)")
 	}
 	plain := stripANSI(viewText(m))
-	if !strings.Contains(plain, "built-in sections cannot be edited") {
+	if !strings.Contains(plain, "edit built-ins in YAML (run update-all init)") {
 		t.Errorf("view missing built-in edit note:\n%s", plain)
 	}
 
@@ -469,8 +469,8 @@ func TestTUIEditRefusals(t *testing.T) {
 	if m.phase != phaseChecklist || m.confirm != nil {
 		t.Fatalf("built-in d entered phase %v confirm %v, want checklist", m.phase, m.confirm)
 	}
-	if m.note != "disable built-in sections in YAML" {
-		t.Fatalf("built-in d note = %q, want %q", m.note, "disable built-in sections in YAML")
+	if m.note != "set enabled: false in YAML" {
+		t.Fatalf("built-in d note = %q, want %q", m.note, "set enabled: false in YAML")
 	}
 }
 
