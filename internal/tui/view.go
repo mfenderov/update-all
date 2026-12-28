@@ -20,6 +20,10 @@ func (m Model) View() tea.View {
 		content = m.runningView()
 	case phaseSummary:
 		content = m.summaryView()
+	case phaseForm:
+		content = m.formView()
+	case phaseConfirm:
+		content = m.checklistView()
 	default:
 		content = m.checklistView()
 	}
@@ -160,6 +164,10 @@ func (m Model) checklistView() string {
 	lines = append(lines, "")
 	if m.note != "" {
 		lines = append(lines, errorStyle.Render(truncateShort(m.note, m.width)))
+	}
+	if m.confirm != nil {
+		prompt := "delete " + m.confirm.confirmID + "? y/n"
+		lines = append(lines, dimStyle.Render(truncateShort(prompt, m.width)))
 	}
 	lines = append(lines, dimStyle.Render(m.checklistHints()))
 	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), m.availableCount())

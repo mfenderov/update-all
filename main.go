@@ -39,7 +39,7 @@ func runBare() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if isTerminalMode(os.Stdin, os.Stdout) {
-		code, err := tui.Run(tui.Options{Version: version, Sections: sections, Context: ctx})
+		code, err := tui.Run(tui.Options{Version: version, Sections: sections, Context: ctx, Store: store})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1

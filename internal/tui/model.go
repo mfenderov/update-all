@@ -24,6 +24,8 @@ type Options struct {
 	// Exec hands a command to the terminal. Nil => tea.ExecProcess. Used for
 	// sudo -v and interactive sections; tests inject a recorder.
 	Exec func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
+	// Store backs the add/edit/delete flows. Nil disables n/e/d.
+	Store SectionStore
 }
 
 type phase int
@@ -32,6 +34,8 @@ const (
 	phaseChecklist phase = iota
 	phaseRunning
 	phaseSummary
+	phaseForm
+	phaseConfirm
 )
 
 // Messages produced while a run is in flight.
@@ -84,6 +88,10 @@ type Model struct {
 	quitting     bool
 	awaitingSudo bool
 
+	store   SectionStore
+	form    *formState
+	confirm *confirmState
+
 	execFn    func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
 	parentCtx context.Context
 	// bridgeDone is closed by the current section's bridge goroutine when
@@ -121,6 +129,7 @@ func NewModel(opts Options) Model {
 		width:     defaultWidth,
 		height:    defaultHeight,
 		parentCtx: opts.Context,
+		store:     opts.Store,
 		spinner:   spinner.New(spinner.WithSpinner(spinner.Dot)),
 		progress:  progress.New(progress.WithoutPercentage()),
 	}
@@ -234,6 +243,9 @@ func (m *Model) handleResize(msg tea.WindowSizeMsg) {
 		m.height = msg.Height
 	}
 	m.progress.SetWidth(m.progressWidth())
+	if m.form != nil {
+		m.form.setWidths(m.width)
+	}
 	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.rows))
 	m.runOffset = adjustOffset(m.runOffset, m.current, m.runningCapacity(), len(m.selected))
 	m.prepareRunViewport()
@@ -257,6 +269,10 @@ func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateRunningKey(msg)
 	case phaseSummary:
 		return m.updateSummaryKey(msg)
+	case phaseForm:
+		return m.updateFormKey(msg)
+	case phaseConfirm:
+		return m.updateConfirmKey(msg)
 	default:
 		return m.updateChecklistKey(msg)
 	}
@@ -292,6 +308,12 @@ func (m Model) updateChecklistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		return m, m.confirmStart()
+	case "n":
+		return m.openAddForm()
+	case "e":
+		return m.handleChecklistEdit()
+	case "d":
+		return m.handleChecklistDelete()
 	default:
 		return m, nil
 	}
