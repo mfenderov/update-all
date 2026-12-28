@@ -637,12 +637,7 @@ func (m *Model) scrollRunViewport(msg tea.KeyPressMsg) {
 	m.prepareRunViewport()
 	updated, _ := m.runViewport.Update(msg)
 	m.runViewport = updated
-	if keyName(msg) == "pgup" {
-		m.followTail = false
-	}
-	if keyName(msg) == "pgdown" {
-		m.followTail = m.runViewport.AtBottom()
-	}
+	m.followTail = m.runViewport.AtBottom()
 }
 
 // --- summary -------------------------------------------------------------

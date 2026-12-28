@@ -16,7 +16,11 @@ func Duration(d time.Duration) string {
 	case d < time.Second:
 		return fmt.Sprintf("%dms", d.Milliseconds())
 	case d < time.Minute:
-		return fmt.Sprintf("%.1fs", d.Seconds())
+		tenths := (d + 50*time.Millisecond) / (100 * time.Millisecond)
+		if tenths >= 600 {
+			return "1m00s"
+		}
+		return fmt.Sprintf("%d.%ds", tenths/10, tenths%10)
 	default:
 		totalSeconds := int(d / time.Second)
 		return fmt.Sprintf("%dm%02ds", totalSeconds/60, totalSeconds%60)

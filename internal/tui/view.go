@@ -217,7 +217,7 @@ func (m Model) noteStyle() lipgloss.Style {
 	case noteError:
 		return errorStyle
 	default:
-		return errorStyle
+		return infoStyle
 	}
 }
 

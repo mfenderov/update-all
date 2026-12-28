@@ -1002,6 +1002,16 @@ func TestCLIVersionCommands(t *testing.T) {
 		}
 	}
 
+	// Version commands short-circuit before config path resolution.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	for _, args := range [][]string{{"--version"}, {"-v"}, {"version"}} {
+		stdout, stderr, code := runCLI(args...)
+		if code != 0 || stderr != "" || stdout != "update-all v9.9.9\n" {
+			t.Fatalf("%v without config env: code = %d, stdout = %q, stderr = %q", args, code, stdout, stderr)
+		}
+	}
+
 	stdout, stderr, code := runCLI("frobnicate")
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown command") {
 		t.Fatalf("unknown command: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)

@@ -239,20 +239,26 @@ func TestRowDurationUsesFormatDuration(t *testing.T) {
 		Sections: []updater.Section{testAvailableSection("one"), testAvailableSection("two")},
 	})
 	m = startRun(t, m)
-	m.sectionStartedAt = time.Now().Add(-1500 * time.Millisecond)
 	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	m.durations[0] = 1500 * time.Millisecond
 	plain := stripANSI(viewText(m))
 	if !strings.Contains(plain, "(1.5s)") {
-		t.Errorf("running row duration not formatted with format.Duration:\n%s", plain)
+		t.Errorf("finished row duration not formatted with format.Duration:\n%s", plain)
+	}
+	// The running row uses time.Since; a minute-scale age renders stably
+	// across scheduling jitter.
+	m.sectionStartedAt = time.Now().Add(-90 * time.Second)
+	if got := stripANSI(m.rowSuffix(m.current)); !strings.HasPrefix(got, " (1m30s") {
+		t.Errorf("running row suffix = %q, want prefix %q", got, " (1m30s")
 	}
 }
 
 func TestRunningOverallElapsedUsesFormatDuration(t *testing.T) {
 	m := NewModel(Options{Version: "test", Sections: []updater.Section{testAvailableSection("one")}})
 	m = startRun(t, m)
-	m.startedAt = time.Now().Add(-1500 * time.Millisecond)
-	if got := m.overallElapsed(); got != "1.5s" {
-		t.Errorf("running overallElapsed = %q, want %q", got, "1.5s")
+	m.startedAt = time.Now().Add(-90 * time.Second)
+	if got := m.overallElapsed(); got != "1m30s" {
+		t.Errorf("running overallElapsed = %q, want %q", got, "1m30s")
 	}
 }
 
@@ -267,6 +273,17 @@ func TestRunningHintsCompactAndScrolled(t *testing.T) {
 		t.Errorf("running view shows scrolled hint before scrolling:\n%s", plain)
 	}
 
+	// A short log cannot scroll, so pgup must keep followTail true.
+	m, _ = sendMsg(m, lineMsg{index: 0, line: "short line"})
+	m, _ = sendKey(m, specialKey(tea.KeyPgUp))
+	plain = stripANSI(viewText(m))
+	if !m.followTail {
+		t.Error("short log pgup cleared followTail, want still following")
+	}
+	if strings.Contains(plain, "scrolled") {
+		t.Errorf("short log pgup shows scrolled hint:\n%s", plain)
+	}
+
 	for i := 1; i <= 30; i++ {
 		m, _ = sendMsg(m, lineMsg{index: 0, line: fmt.Sprintf("line %d", i)})
 	}
@@ -275,6 +292,16 @@ func TestRunningHintsCompactAndScrolled(t *testing.T) {
 	want := "ctrl+c cancel  pgup/pgdn scroll  · scrolled — pgdown to follow"
 	if !strings.Contains(plain, want) {
 		t.Errorf("running view missing scrolled hint %q:\n%s", want, plain)
+	}
+	for i := 0; i < 10 && !m.followTail; i++ {
+		m, _ = sendKey(m, specialKey(tea.KeyPgDown))
+	}
+	plain = stripANSI(viewText(m))
+	if !m.followTail {
+		t.Error("pgdown to bottom did not resume following")
+	}
+	if strings.Contains(plain, "scrolled") {
+		t.Errorf("running view still shows scrolled hint after returning to bottom:\n%s", plain)
 	}
 
 	compact := NewModel(Options{Version: "test", Sections: []updater.Section{testAvailableSection("one")}})
@@ -415,6 +442,19 @@ func TestChecklistNoteKindsAndStyles(t *testing.T) {
 	}
 	if !strings.Contains(viewText(del), errorStyle.Render("disk full")) {
 		t.Errorf("delete failure not rendered with errorStyle:\n%q", viewText(del))
+	}
+
+	// An accidental note without a kind must not render as an error.
+	benign := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("brew")},
+	})
+	benign.note = "plain note"
+	if got := benign.noteStyle().Render("plain note"); got != infoStyle.Render("plain note") {
+		t.Errorf("noteNone style = %q, want infoStyle %q", got, infoStyle.Render("plain note"))
+	}
+	if strings.Contains(viewText(benign), errorStyle.Render("plain note")) {
+		t.Errorf("noteNone rendered with errorStyle:\n%q", viewText(benign))
 	}
 }
 

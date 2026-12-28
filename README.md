@@ -289,6 +289,7 @@ stderr lines become `line` events. Best-effort warnings stay
 `warning: <name>: <note>` lines. `section_result` includes `failed_step`
 (`{"index":1,"command":"..."}`) when a required step fails, and `exit_code`
 only when that step process exited (start errors and cancellation omit it).
+`failed_step.index` is 0-based; the plain and TUI step numbers are 1-based.
 `summary` is the last event. `failed` and `skipped` contain section IDs. `ran`
 is the number of sections that actually executed; it excludes sudo skips and
 not-started cancelled sections. `cancelled` is true when the run was
@@ -335,8 +336,9 @@ same text format.
 - A failed section with step metadata prints
   `✗ <label> failed at step <i> "<command>" (exit <code>)`. When the step did
   not exit with a code, the note is appended:
-  `✗ <label> failed at step <i> "<command>": <note>`. Without step metadata
-  it prints `✗ <label> failed[: <note>]`.
+  `✗ <label> failed at step <i> "<command>": <note>`. Here `<i>` is 1-based;
+  JSON `failed_step.index` is 0-based. Without step metadata it prints
+  `✗ <label> failed[: <note>]`.
 - A sudo skip prints `– <label> skipped: needs sudo (no terminal)` and does
   not fail the run.
 - The footer counts line is
@@ -451,9 +453,10 @@ The config file path is `$XDG_CONFIG_HOME/update-all/config.yaml` when
 macOS. There is no CLI flag and no custom environment variable for the path.
 
 If the path cannot be resolved because neither `XDG_CONFIG_HOME` nor `HOME`
-is set, every command except `help` prints an error to stderr and exits with
-code 2. A missing config file means the embedded built-in defaults are used
-unchanged: no overrides, no custom sections, and no disabled built-ins.
+is set, every command except `help` (`-h`, `--help`) and `version`
+(`--version`, `-v`) prints an error to stderr and exits with code 2. A missing
+config file means the embedded built-in defaults are used unchanged: no
+overrides, no custom sections, and no disabled built-ins.
 `update-all` loads and validates the config before it shows the TUI or runs a
 command. Read, parse, or validation errors go to stderr with the config path
 (and the YAML line when available), exit with code 2, and nothing runs.
