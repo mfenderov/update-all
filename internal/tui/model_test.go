@@ -104,6 +104,35 @@ func viewText(m Model) string {
 	return m.View().Content
 }
 
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = skipEscapeSeq(s, i)
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func rowIDs(rows []checklistRow) []string {
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.sec.ID
+	}
+	return out
+}
+
+func sectionIDs(sections []updater.Section) []string {
+	out := make([]string, len(sections))
+	for i, sec := range sections {
+		out[i] = sec.ID
+	}
+	return out
+}
+
 func startRun(t *testing.T, m Model) Model {
 	t.Helper()
 	m, _ = sendKey(m, specialKey(tea.KeyEnter))
@@ -126,34 +155,37 @@ func TestChecklistDefaultsAndToggles(t *testing.T) {
 		},
 	})
 
-	if len(m.available) != 3 {
-		t.Fatalf("available = %d sections, want 3", len(m.available))
+	// Rows: available sections first (canonical order), unavailable last.
+	wantOrder := []string{"brew", "release-upgrade", "npm", "missing-tool"}
+	gotOrder := rowIDs(m.rows)
+	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("row order = %v, want %v", gotOrder, wantOrder)
 	}
-	wantChecked := []bool{true, false, true}
+	wantChecked := []bool{true, false, true, false}
+	wantAvailable := []bool{true, true, true, false}
 	for i, want := range wantChecked {
-		if m.checked[i] != want {
-			t.Errorf("checked[%d] (%s) = %v, want %v", i, m.available[i].ID, m.checked[i], want)
+		row := m.rows[i]
+		if row.checked != want {
+			t.Errorf("rows[%d] (%s) checked = %v, want %v", i, row.sec.ID, row.checked, want)
+		}
+		if row.available != wantAvailable[i] {
+			t.Errorf("rows[%d] (%s) available = %v, want %v", i, row.sec.ID, row.available, wantAvailable[i])
 		}
 	}
 
-	// Unavailable absent from checklist rows, present by name in the view footer.
+	// Unavailable section renders as its own row in the view.
 	view := viewText(m)
 	if !strings.Contains(view, "missing-tool") {
 		t.Errorf("view does not mention unavailable section missing-tool:\n%s", view)
 	}
-	for _, name := range m.unavailable {
-		if name != "missing-tool" {
-			t.Errorf("unavailable = %v, want [missing-tool]", m.unavailable)
-		}
-	}
 
 	// Space toggles the current row.
 	m, _ = sendKey(m, specialKey(tea.KeySpace))
-	if m.checked[0] {
+	if m.rows[0].checked {
 		t.Error("space should have unchecked brew")
 	}
 	m, _ = sendKey(m, specialKey(tea.KeySpace))
-	if !m.checked[0] {
+	if !m.rows[0].checked {
 		t.Error("second space should have re-checked brew")
 	}
 
@@ -167,29 +199,36 @@ func TestChecklistDefaultsAndToggles(t *testing.T) {
 		t.Fatalf("cursor = %d, want 2 after j", m.cursor)
 	}
 	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 3 {
+		t.Fatalf("cursor = %d, want 3 after down to unavailable row", m.cursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
 	if m.cursor != 0 {
 		t.Fatalf("cursor = %d, want wrap to 0 after down from last", m.cursor)
 	}
 	m, _ = sendKey(m, specialKey(tea.KeyUp))
-	if m.cursor != 2 {
-		t.Fatalf("cursor = %d, want wrap to 2 after up from first", m.cursor)
+	if m.cursor != 3 {
+		t.Fatalf("cursor = %d, want wrap to 3 after up from first", m.cursor)
 	}
 	m, _ = sendKey(m, runeKey('k'))
-	if m.cursor != 1 {
-		t.Fatalf("cursor = %d, want 1 after k", m.cursor)
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2 after k", m.cursor)
 	}
 
-	// 'a' checks all when not all are checked, then unchecks all.
+	// 'a' checks all available rows (never unavailable), then unchecks all.
 	m, _ = sendKey(m, runeKey('a'))
-	for i, c := range m.checked {
-		if !c {
-			t.Errorf("after a (check all): checked[%d] = false, want true", i)
+	for i, row := range m.rows {
+		if row.available && !row.checked {
+			t.Errorf("after a (check all): rows[%d] (%s) checked = false, want true", i, row.sec.ID)
+		}
+		if !row.available && row.checked {
+			t.Errorf("after a (check all): unavailable rows[%d] (%s) checked = true, want false", i, row.sec.ID)
 		}
 	}
 	m, _ = sendKey(m, runeKey('a'))
-	for i, c := range m.checked {
-		if c {
-			t.Errorf("after a (uncheck all): checked[%d] = true, want false", i)
+	for i, row := range m.rows {
+		if row.checked {
+			t.Errorf("after a (uncheck all): rows[%d] (%s) checked = true, want false", i, row.sec.ID)
 		}
 	}
 }
@@ -201,7 +240,7 @@ func TestEnterWithNoneSelectedStays(t *testing.T) {
 	})
 	// Uncheck all via 'a' twice (defaults are all checked for these two).
 	m, _ = sendKey(m, runeKey('a'))
-	if m.checked[0] || m.checked[1] {
+	if m.rows[0].checked || m.rows[1].checked {
 		t.Fatal("setup: expected all unchecked after a from all-checked")
 	}
 
@@ -231,7 +270,7 @@ func TestChecklistViewContainsKeysAndVersion(t *testing.T) {
 	}
 }
 
-func TestChecklistFooterShowsSelectedCountAndUnavailableReason(t *testing.T) {
+func TestChecklistSelectedCountAndUnavailableReason(t *testing.T) {
 	codex := testAvailableSection("codex")
 	codex.Available = func() (bool, string) { return false, "package-manager install" }
 	m := NewModel(Options{
@@ -245,24 +284,270 @@ func TestChecklistFooterShowsSelectedCountAndUnavailableReason(t *testing.T) {
 	})
 
 	view := viewText(m)
-	for _, want := range []string{"2/2 selected", "codex (package-manager install)", "missing-tool"} {
+	for _, want := range []string{
+		"2/2 selected",
+		"codex (unavailable: package-manager install)",
+		"missing-tool (unavailable)",
+	} {
 		if !strings.Contains(view, want) {
 			t.Errorf("checklist view missing %q:\n%s", want, view)
 		}
 	}
 	found := false
-	for _, entry := range m.unavailable {
-		if entry == "codex (package-manager install)" {
+	for _, row := range m.rows {
+		if row.sec.ID == "codex" && !row.available && row.reason == "package-manager install" {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("unavailable = %v, want entry %q with reason", m.unavailable, "codex (package-manager install)")
+		t.Errorf("rows = %+v, want unavailable codex row with reason", m.rows)
 	}
 
 	m, _ = sendKey(m, specialKey(tea.KeySpace))
 	if !strings.Contains(viewText(m), "1/2 selected") {
 		t.Errorf("view after unchecking brew missing %q:\n%s", "1/2 selected", viewText(m))
+	}
+}
+
+func TestChecklistUnavailableRowsAreNavigable(t *testing.T) {
+	solo := testUnavailableSection("solo")
+	solo.Available = func() (bool, string) { return false, "inside opencode terminal" }
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"),
+			testInteractiveSection("release-upgrade", "do-release-upgrade"),
+			solo,
+			testAvailableSection("npm"),
+		},
+	})
+
+	// Available rows keep canonical order; the unavailable row sorts last.
+	wantOrder := []string{"brew", "release-upgrade", "npm", "solo"}
+	if got := rowIDs(m.rows); strings.Join(got, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("row order = %v, want %v", got, wantOrder)
+	}
+	last := m.rows[len(m.rows)-1]
+	if last.available || last.checked || last.reason != "inside opencode terminal" {
+		t.Fatalf("last row = %+v, want unavailable, unchecked, with reason", last)
+	}
+
+	// View shows available rows first, then the unavailable row with reason.
+	plain := stripANSI(viewText(m))
+	prev := -1
+	for _, id := range wantOrder {
+		idx := strings.Index(plain, id)
+		if idx < 0 {
+			t.Fatalf("view missing row %q:\n%s", id, plain)
+		}
+		if idx <= prev {
+			t.Errorf("view row order wrong: %q at %d after %d:\n%s", id, idx, prev, plain)
+		}
+		prev = idx
+	}
+	if !strings.Contains(plain, "solo (unavailable: inside opencode terminal)") {
+		t.Errorf("view missing unavailable reason row:\n%s", plain)
+	}
+	if !strings.Contains(plain, "2/3 selected") {
+		t.Errorf("view missing initial count 2/3 selected:\n%s", plain)
+	}
+
+	// Cursor navigates down onto the unavailable row.
+	for i := 0; i < 3; i++ {
+		m, _ = sendKey(m, specialKey(tea.KeyDown))
+	}
+	if m.cursor != 3 {
+		t.Fatalf("cursor = %d, want 3 on unavailable row", m.cursor)
+	}
+
+	// Space and 'a' never toggle an unavailable row.
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if m.rows[3].checked {
+		t.Error("space toggled unavailable solo row")
+	}
+	if !strings.Contains(stripANSI(viewText(m)), "2/3 selected") {
+		t.Errorf("count changed after space on unavailable row:\n%s", stripANSI(viewText(m)))
+	}
+
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
+		if row.available && !row.checked {
+			t.Errorf("after a: rows[%d] (%s) checked = false, want true", i, row.sec.ID)
+		}
+		if !row.available && row.checked {
+			t.Errorf("after a: unavailable rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+		}
+	}
+	if !strings.Contains(stripANSI(viewText(m)), "3/3 selected") {
+		t.Errorf("view missing count 3/3 selected:\n%s", stripANSI(viewText(m)))
+	}
+
+	m, _ = sendKey(m, runeKey('a'))
+	for i, row := range m.rows {
+		if row.checked {
+			t.Errorf("after a: rows[%d] (%s) checked = true, want false", i, row.sec.ID)
+		}
+	}
+	if !strings.Contains(stripANSI(viewText(m)), "0/3 selected") {
+		t.Errorf("view missing count 0/3 selected:\n%s", stripANSI(viewText(m)))
+	}
+
+	// Enter starts only checked available sections, even from the unavailable row.
+	m, _ = sendKey(m, specialKey(tea.KeyUp))
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2 (npm)", m.cursor)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeySpace))
+	if !m.rows[2].checked {
+		t.Fatal("setup: space did not check npm")
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 3 {
+		t.Fatalf("cursor = %d, want 3 (solo)", m.cursor)
+	}
+	m = startRun(t, m)
+	if got := sectionIDs(m.selected); strings.Join(got, ",") != "npm" {
+		t.Fatalf("selected = %v, want only npm", got)
+	}
+}
+
+func TestChecklistCustomMarkerAndHints(t *testing.T) {
+	custom := testAvailableSection("my-custom-tool")
+	custom.Label = "my-custom-tool-with-a-very-long-name"
+	custom.Source = updater.SourceCustom
+	m := NewModel(Options{
+		Version: "test",
+		Sections: []updater.Section{
+			testAvailableSection("brew"),
+			testInteractiveSection("release-upgrade", "do-release-upgrade"),
+			custom,
+		},
+	})
+
+	// Default width shows full base hints, without edit/delete actions.
+	baseHints := "↑/↓ move  space toggle  a all  enter start  n add  q quit"
+	plain := stripANSI(viewText(m))
+	if !strings.Contains(plain, baseHints) {
+		t.Errorf("checklist view missing full base hints %q:\n%s", baseHints, plain)
+	}
+	if strings.Contains(plain, "e edit") || strings.Contains(plain, "d delete") {
+		t.Errorf("base hints unexpectedly include edit/delete:\n%s", plain)
+	}
+
+	// At 40 columns (compact) the custom marker survives label truncation
+	// while (interactive) is dropped.
+	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 40, Height: 20})
+	if !m.compact() {
+		t.Fatal("width 40 should be compact")
+	}
+	plain = stripANSI(viewText(m))
+	foundCustom := false
+	for _, line := range strings.Split(plain, "\n") {
+		if !strings.Contains(line, "my-custom-tool-with-a") {
+			continue
+		}
+		foundCustom = true
+		if !strings.Contains(line, "…") {
+			t.Errorf("long custom label not truncated at width 40: %q", line)
+		}
+		if !strings.Contains(line, "(custom)") {
+			t.Errorf("truncated custom row lost (custom) marker: %q", line)
+		}
+	}
+	if !foundCustom {
+		t.Errorf("view missing truncated custom row:\n%s", plain)
+	}
+	if strings.Contains(plain, "(interactive)") {
+		t.Errorf("compact view should omit (interactive):\n%s", plain)
+	}
+
+	// Back at default width, moving clears the note and toggles custom hints.
+	m, _ = sendMsg(m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = sendKey(m, runeKey('a'))
+	m, _ = sendKey(m, runeKey('a'))
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseChecklist || m.note == "" {
+		t.Fatalf("setup: phase=%v note=%q, want checklist with note", m.phase, m.note)
+	}
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 after down", m.cursor)
+	}
+	if m.note != "" {
+		t.Errorf("note = %q after moving cursor, want empty", m.note)
+	}
+	if strings.Contains(stripANSI(viewText(m)), "e edit") {
+		t.Errorf("builtin row shows custom edit hint:\n%s", stripANSI(viewText(m)))
+	}
+
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2 (custom row) after down", m.cursor)
+	}
+	customHints := "↑/↓ move  space toggle  a all  enter start  n add  e edit  d delete  q quit"
+	plain = stripANSI(viewText(m))
+	if !strings.Contains(plain, customHints) {
+		t.Errorf("custom row missing full hints %q:\n%s", customHints, plain)
+	}
+
+	// Moving off the custom row hides edit/delete again.
+	m, _ = sendKey(m, specialKey(tea.KeyDown))
+	if m.cursor != 0 {
+		t.Fatalf("cursor = %d, want wrap to 0", m.cursor)
+	}
+	plain = stripANSI(viewText(m))
+	if strings.Contains(plain, "e edit") || strings.Contains(plain, "d delete") {
+		t.Errorf("edit/delete hints remain off custom row:\n%s", plain)
+	}
+	if !strings.Contains(plain, "n add") {
+		t.Errorf("base hints missing n add:\n%s", plain)
+	}
+}
+
+func TestChecklistUnavailableReasonRendered(t *testing.T) {
+	foo := testUnavailableSection("foo")
+	foo.Available = func() (bool, string) { return false, "missing command: foo" }
+	custom := testUnavailableSection("my-tool")
+	custom.Label = "my-tool"
+	custom.Source = updater.SourceCustom
+	custom.Available = func() (bool, string) { return false, "missing command: my-tool" }
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{testAvailableSection("brew"), foo, custom},
+	})
+
+	plain := stripANSI(viewText(m))
+	if !strings.Contains(plain, "foo (unavailable: missing command: foo)") {
+		t.Errorf("view missing unavailable reason row:\n%s", plain)
+	}
+	if !strings.Contains(plain, "my-tool (unavailable: missing command: my-tool) (custom)") {
+		t.Errorf("view missing custom unavailable row:\n%s", plain)
+	}
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "unavailable:") {
+			t.Errorf("old unavailable footer still rendered: %q", line)
+		}
+	}
+
+	// Long unavailable labels truncate while keeping the marker visible.
+	long := testUnavailableSection("long-unavailable-section-name")
+	m2 := NewModel(Options{Version: "test", Sections: []updater.Section{long}})
+	m2, _ = sendMsg(m2, tea.WindowSizeMsg{Width: 40, Height: 20})
+	plain = stripANSI(viewText(m2))
+	if !strings.Contains(plain, "…") || !strings.Contains(plain, "(unavailable)") {
+		t.Errorf("narrow unavailable row lost marker or truncation:\n%s", plain)
+	}
+
+	// Even when a reason is too long at a narrow width, the markers stay.
+	narrow := testUnavailableSection("narrow")
+	narrow.Label = "narrow-unavailable-section"
+	narrow.Source = updater.SourceCustom
+	narrow.Available = func() (bool, string) { return false, "missing command: narrow" }
+	m3 := NewModel(Options{Version: "test", Sections: []updater.Section{narrow}})
+	m3, _ = sendMsg(m3, tea.WindowSizeMsg{Width: 40, Height: 20})
+	plain = stripANSI(viewText(m3))
+	if !strings.Contains(plain, "(unavailable) (custom)") {
+		t.Errorf("narrow custom unavailable row lost markers:\n%s", plain)
 	}
 }
 

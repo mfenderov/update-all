@@ -61,14 +61,21 @@ const (
 	defaultHeight = 24
 )
 
+// checklistRow is one row of the checklist: an available section with a
+// checkbox, or an unavailable section shown dimmed with its reason.
+type checklistRow struct {
+	sec       updater.Section
+	available bool
+	reason    string
+	checked   bool
+}
+
 // Model is the Bubble Tea model for update-all.
 type Model struct {
-	version     string
-	available   []updater.Section
-	unavailable []string
-	checked     []bool
-	cursor      int
-	offset      int
+	version string
+	rows    []checklistRow
+	cursor  int
+	offset  int
 
 	phase        phase
 	note         string
@@ -126,18 +133,7 @@ func NewModel(opts Options) Model {
 			return tea.ExecProcess(cmd, tea.ExecCallback(done))
 		}
 	}
-	for _, sec := range opts.Sections {
-		if ok, reason := sectionAvailability(sec); ok {
-			m.available = append(m.available, sec)
-			m.checked = append(m.checked, updater.DefaultSelected(sec))
-		} else {
-			label := sectionLabel(sec)
-			if reason != "" {
-				label = label + " (" + reason + ")"
-			}
-			m.unavailable = append(m.unavailable, label)
-		}
-	}
+	m.rows = buildChecklistRows(opts.Sections)
 	m.runViewport = newViewport(m.viewportWidth(), m.logHeight())
 	m.summaryViewport = newViewport(m.viewportWidth(), m.summaryLogHeight())
 	m.progress.SetWidth(m.progressWidth())
@@ -155,6 +151,24 @@ func sectionAvailability(sec updater.Section) (bool, string) {
 		return true, ""
 	}
 	return sec.Available()
+}
+
+// buildChecklistRows orders available sections first (canonical order), then
+// unavailable sections (canonical order). Unavailable rows start unchecked.
+func buildChecklistRows(sections []updater.Section) []checklistRow {
+	available := make([]checklistRow, 0, len(sections))
+	var unavailable []checklistRow
+	for _, sec := range sections {
+		ok, reason := sectionAvailability(sec)
+		row := checklistRow{sec: sec, available: ok, reason: reason}
+		if ok {
+			row.checked = updater.DefaultSelected(sec)
+			available = append(available, row)
+			continue
+		}
+		unavailable = append(unavailable, row)
+	}
+	return append(available, unavailable...)
 }
 
 // parentContext returns the context the run context derives from.
@@ -220,7 +234,7 @@ func (m *Model) handleResize(msg tea.WindowSizeMsg) {
 		m.height = msg.Height
 	}
 	m.progress.SetWidth(m.progressWidth())
-	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.available))
+	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.rows))
 	m.runOffset = adjustOffset(m.runOffset, m.current, m.runningCapacity(), len(m.selected))
 	m.prepareRunViewport()
 	if m.showLog {
@@ -284,43 +298,60 @@ func (m Model) updateChecklistKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) moveCursor(delta int) {
-	if len(m.available) == 0 {
+	if len(m.rows) == 0 {
 		return
 	}
-	n := len(m.available)
+	n := len(m.rows)
 	m.cursor = ((m.cursor+delta)%n + n) % n
 	m.offset = adjustOffset(m.offset, m.cursor, m.checklistCapacity(), n)
+	m.note = ""
 }
 
 func (m *Model) toggleCurrent() {
-	if m.cursor < 0 || m.cursor >= len(m.checked) {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return
 	}
-	m.checked[m.cursor] = !m.checked[m.cursor]
+	row := &m.rows[m.cursor]
+	if !row.available {
+		return
+	}
+	row.checked = !row.checked
 	m.note = ""
 }
 
 func (m *Model) toggleAll() {
-	if len(m.checked) == 0 {
+	if m.availableCount() == 0 {
 		return
 	}
 	all := true
-	for _, c := range m.checked {
-		if !c {
+	for _, row := range m.rows {
+		if row.available && !row.checked {
 			all = false
 		}
 	}
-	for i := range m.checked {
-		m.checked[i] = !all
+	for i := range m.rows {
+		if m.rows[i].available {
+			m.rows[i].checked = !all
+		}
 	}
 	m.note = ""
+}
+
+func (m Model) availableCount() int {
+	n := 0
+	for _, row := range m.rows {
+		if row.available {
+			n++
+		}
+	}
+	return n
 }
 
 // selectedCount reports how many available sections are checked.
 func (m Model) selectedCount() int {
 	n := 0
-	for _, c := range m.checked {
-		if c {
+	for _, row := range m.rows {
+		if row.available && row.checked {
 			n++
 		}
 	}
@@ -330,9 +361,9 @@ func (m Model) selectedCount() int {
 // selectedSections snapshots the checked available sections in order.
 func (m Model) selectedSections() []updater.Section {
 	var out []updater.Section
-	for i, sec := range m.available {
-		if i < len(m.checked) && m.checked[i] {
-			out = append(out, sec)
+	for _, row := range m.rows {
+		if row.available && row.checked {
+			out = append(out, row.sec)
 		}
 	}
 	return out

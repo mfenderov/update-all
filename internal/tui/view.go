@@ -162,21 +162,17 @@ func (m Model) checklistView() string {
 		lines = append(lines, errorStyle.Render(truncateShort(m.note, m.width)))
 	}
 	lines = append(lines, dimStyle.Render(m.checklistHints()))
-	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), len(m.available))
+	count := fmt.Sprintf("%d/%d selected", m.selectedCount(), m.availableCount())
 	lines = append(lines, dimStyle.Render(truncateShort(count, m.width)))
-	if len(m.unavailable) > 0 {
-		footer := "unavailable: " + strings.Join(m.unavailable, ", ")
-		lines = append(lines, dimStyle.Render(truncateShort(footer, m.width)))
-	}
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
 func (m Model) checklistRows() []string {
-	if len(m.available) == 0 {
+	if len(m.rows) == 0 {
 		return []string{dimStyle.Render("(no available sections)")}
 	}
-	offset := adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.available))
-	end := minInt(offset+m.checklistCapacity(), len(m.available))
+	offset := adjustOffset(m.offset, m.cursor, m.checklistCapacity(), len(m.rows))
+	end := minInt(offset+m.checklistCapacity(), len(m.rows))
 	rows := make([]string, 0, end-offset)
 	for i := offset; i < end; i++ {
 		rows = append(rows, m.checklistRow(i))
@@ -185,28 +181,85 @@ func (m Model) checklistRows() []string {
 }
 
 func (m Model) checklistRow(i int) string {
+	row := m.rows[i]
 	marker := "  "
 	if i == m.cursor {
 		marker = "> "
 	}
-	box := "[ ]"
-	if i < len(m.checked) && m.checked[i] {
-		box = "[x]"
+	var prefix, suffix, shortSuffix string
+	label := sectionLabel(row.sec)
+	if row.available {
+		box := "[ ]"
+		if row.checked {
+			box = "[x]"
+		}
+		prefix = marker + box + " "
+		if row.sec.Interactive != nil && !m.compact() {
+			suffix += " (interactive)"
+		}
+		if row.sec.Source == updater.SourceCustom {
+			suffix += " (custom)"
+		}
+		shortSuffix = suffix
+	} else {
+		prefix = marker + "    "
+		customSuffix := ""
+		if row.sec.Source == updater.SourceCustom {
+			customSuffix = " (custom)"
+		}
+		shortSuffix = " (unavailable)" + customSuffix
+		suffix = " (unavailable"
+		if row.reason != "" {
+			suffix += ": " + row.reason
+		}
+		suffix += ")" + customSuffix
 	}
-	label := sectionLabel(m.available[i])
-	suffix := ""
-	if m.available[i].Interactive != nil && !m.compact() {
-		suffix = " (interactive)"
+	text := fitChecklistRow(prefix, label, suffix, shortSuffix, m.width)
+	if !row.available {
+		text = dimStyle.Render(text)
 	}
-	row := truncateShort(marker+box+" "+label+suffix, m.width)
 	if i == m.cursor {
-		row = cursorStyle.Render(row)
+		text = cursorStyle.Render(text)
 	}
-	return row
+	return text
+}
+
+// fitChecklistRow truncates the label so the suffix (markers such as
+// "(custom)" or "(unavailable)") stays visible at narrow widths. When the
+// full suffix (for example an unavailable reason) cannot fit, shortSuffix
+// keeps the markers visible instead.
+func fitChecklistRow(prefix, label, suffix, shortSuffix string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	full := prefix + label + suffix
+	if lipgloss.Width(full) <= width {
+		return full
+	}
+	prefixW := lipgloss.Width(prefix)
+	if budget := width - prefixW - lipgloss.Width(suffix); budget >= 1 {
+		return prefix + truncateShort(label, budget) + suffix
+	}
+	if budget := width - prefixW - lipgloss.Width(shortSuffix); budget >= 1 {
+		return prefix + truncateShort(label, budget) + shortSuffix
+	}
+	return truncateShort(full, width)
 }
 
 func (m Model) checklistHints() string {
-	return truncateShort("↑/↓ move  space toggle  a all  enter start  q quit", m.width)
+	hints := "↑/↓ move  space toggle  a all  enter start  n add"
+	if m.cursorOnCustom() {
+		hints += "  e edit  d delete"
+	}
+	hints += "  q quit"
+	return truncateShort(hints, m.width)
+}
+
+func (m Model) cursorOnCustom() bool {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
+		return false
+	}
+	return m.rows[m.cursor].sec.Source == updater.SourceCustom
 }
 
 // --- running view --------------------------------------------------------
