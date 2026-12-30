@@ -36,3 +36,22 @@ func TestSudoCheckInteractive(t *testing.T) {
 	}
 	assertLog(t, env.logPath, "sudo -v")
 }
+
+func TestSudoInvalidate(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		env := newStubEnv(t)
+		env.installStub(t, "sudo", "")
+		if err := SudoInvalidate(context.Background()); err != nil {
+			t.Fatalf("SudoInvalidate() = %v, want nil", err)
+		}
+		assertLog(t, env.logPath, "sudo -k")
+	})
+	t.Run("failure", func(t *testing.T) {
+		env := newStubEnv(t)
+		env.installStub(t, "sudo", "exit 1")
+		if err := SudoInvalidate(context.Background()); err == nil {
+			t.Fatal("SudoInvalidate() = nil, want error")
+		}
+		assertLog(t, env.logPath, "sudo -k")
+	})
+}

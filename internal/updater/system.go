@@ -26,3 +26,12 @@ func SudoCheckNonInteractive(ctx context.Context) error {
 	cmd.Stderr = io.Discard
 	return cmd.Run()
 }
+
+// SudoInvalidate clears cached sudo credentials for the current user.
+func SudoInvalidate(ctx context.Context) error {
+	cmd := exec.CommandContext(ctx, "sudo", "-k")
+	cmd.Stdin = nil
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run()
+}
