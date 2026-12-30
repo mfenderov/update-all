@@ -158,15 +158,24 @@ Operating system sections are selected by default. They run last. The OS
 defaults (`apt`, `release-upgrade`, `softwareupdate`, `mas`) are embedded YAML
 sections; override them by ID in YAML like any other declarative built-in (see
 What it updates). Custom sections can set `sudo: true` to use the same `sudo`
-preflight and skip behavior as operating system sections.
+behavior as operating system sections.
 
-On a terminal, if a selected section needs `sudo`, `update-all` runs `sudo -v`
-first, with the terminal attached. If authentication fails, the run does not
-start.
+In the TUI, `update-all` checks sudo with `sudo -n -v` only when it reaches a
+selected `sudo: true` section. If a password is needed, the TUI pauses and
+runs `sudo -v` in the terminal, so sudo asks for the password there.
+`update-all` never reads or stores the password.
 
-In plain mode, and in `update-all run`, `update-all` checks `sudo` without a
-password prompt. If `sudo` needs a password, it skips the section that needs
-`sudo` and prints a skip note. A `sudo` skip does not fail the run.
+If authentication fails or is cancelled, that section is skipped with the note
+`sudo authentication failed` and later sections continue.
+
+Immediately after a `sudo: true` section finishes, whether it succeeded, failed,
+or was cancelled, `update-all` runs `sudo -k` to clear the cached sudo ticket.
+This happens in the TUI, in plain mode, and in `update-all run`.
+
+In plain mode and in `update-all run`, `update-all` checks `sudo -n -v` right
+before each sudo section and never prompts. If sudo needs a password, it skips
+that section with the note `needs sudo (no terminal)`. A sudo skip does not
+fail the run.
 
 On Linux, `release-upgrade` runs `do-release-upgrade`. It is interactive. It
 is not selected by default. Plain mode and `update-all run` never run it.
@@ -568,8 +577,10 @@ Section fields:
   unavailable with reason `missing command: <require>`. Omitted or empty means
   the section is always available. A full built-in override does not inherit
   the embedded `require`; set it explicitly to keep the tool check.
-- `sudo` optional bool; default `false`. Uses the same terminal `sudo`
-  preflight in the TUI and `sudo` skip in plain mode and `update-all run`.
+- `sudo` optional bool; default `false`. In the TUI, `update-all` asks for the
+  password only when it reaches the section, and clears the sudo ticket with
+  `sudo -k` after the section. In plain mode and `update-all run`, it checks
+  sudo without prompting and skips the section when sudo needs a password.
   Rejected with `interactive: true`.
 - `interactive` optional bool; default `false`. Interactive sections are not
   selected by default and never run in plain mode or `update-all run`. The TUI
