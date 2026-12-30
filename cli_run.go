@@ -203,7 +203,6 @@ func invalidSelectionError(details []selectionDetail) cliError {
 func runJSON(ctx context.Context, version string, chosen []updater.Section, out io.Writer) int {
 	started := time.Now()
 	encoder := json.NewEncoder(out)
-	sudoSkipped := sudoSkippedSections(ctx, chosen)
 	failed := []string{}
 	skipped := []string{}
 	ran := 0
@@ -215,7 +214,7 @@ func runJSON(ctx context.Context, version string, chosen []updater.Section, out 
 			cancelled = true
 			continue
 		}
-		if sudoSkipped[sec.ID] {
+		if sec.Sudo && sudoCheckNonInteractive(ctx) != nil {
 			_ = encoder.Encode(skippedSectionResult(sec, "needs sudo (no terminal)"))
 			skipped = append(skipped, sec.ID)
 			continue
@@ -235,6 +234,9 @@ func runJSON(ctx context.Context, version string, chosen []updater.Section, out 
 		}
 		if (res.Status == updater.StatusFailed && res.Note == "cancelled") || ctx.Err() != nil {
 			cancelled = true
+		}
+		if sec.Sudo {
+			invalidateSudoAfterSection()
 		}
 	}
 	ok := len(failed) == 0 && !cancelled

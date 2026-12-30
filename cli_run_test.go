@@ -624,6 +624,7 @@ func TestRunJSONFailureMetadataOmitted(t *testing.T) {
 
 func TestRunJSONSudoSkip(t *testing.T) {
 	calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+	invalidate := stubSudoInvalidate(t, nil)
 	aptRan := false
 	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
 	apt.Sudo = true
@@ -639,6 +640,9 @@ func TestRunJSONSudoSkip(t *testing.T) {
 	}
 	if *calls != 1 {
 		t.Fatalf("sudo preflight calls = %d, want 1", *calls)
+	}
+	if *invalidate != 0 {
+		t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
 	}
 	if aptRan {
 		t.Fatal("apt must not run when sudo preflight fails")
@@ -672,6 +676,24 @@ func TestRunJSONSudoSkip(t *testing.T) {
 	assertJSONStrings(t, summary, "failed", []string{})
 	assertJSONStrings(t, summary, "skipped", []string{"apt"})
 	assertSummaryMetadata(t, summary, "v-test", 1, false)
+}
+
+func TestRunJSONSudoRunsAndInvalidates(t *testing.T) {
+	stubSudoCheck(t, nil)
+	invalidate := stubSudoInvalidate(t, nil)
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	events, code := runJSONEventsForTest(t, context.Background(), "v-test", []updater.Section{apt})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if *invalidate != 1 {
+		t.Fatalf("invalidate calls = %d, want 1", *invalidate)
+	}
+	results := eventsByType(events, "section_result")
+	if len(results) != 1 || results[0].Status != "ok" {
+		t.Fatalf("section_result events = %+v, want apt ok", results)
+	}
 }
 
 func TestRunJSONCancellation(t *testing.T) {
@@ -841,7 +863,7 @@ func TestRunTextExplicitSelectionAndOrder(t *testing.T) {
 printf 'sudo\n' >> "$RUN_LOG"`)
 	writeScriptStub(t, env, "apt", "exit 0")
 
-	const wantLog = "brew\nbrew\nbrew\nnpm\nnpm\nsudo\nsudo\nsudo\n"
+	const wantLog = "brew\nbrew\nbrew\nnpm\nnpm\nsudo\nsudo\nsudo\nsudo\n"
 
 	truncateLog := func(t *testing.T) {
 		t.Helper()

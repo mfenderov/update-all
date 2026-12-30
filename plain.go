@@ -15,6 +15,18 @@ import (
 // so tests can substitute a fake.
 var sudoCheckNonInteractive = updater.SudoCheckNonInteractive
 
+// sudoInvalidate clears cached sudo credentials after a sudo section. It is a
+// variable so tests can substitute a fake.
+var sudoInvalidate = updater.SudoInvalidate
+
+// invalidateSudoAfterSection clears cached sudo credentials with a fresh
+// timeout context and ignores errors.
+func invalidateSudoAfterSection() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = sudoInvalidate(ctx)
+}
+
 // runPlain runs the default-selected available sections sequentially and
 // streams plain-text progress to out. It returns 0 when every section passed
 // or no section ran (sudo skips do not fail the run) and 1 otherwise.
@@ -33,9 +45,8 @@ func runPlainChosenStyle(ctx context.Context, version string, chosen []updater.S
 	started := time.Now()
 	fmt.Fprintf(out, "update-all %s\n", version)
 	runner := &plainRun{ctx: ctx, out: out, style: style, chosen: chosen}
-	sudoSkipped := sudoSkippedSections(ctx, chosen)
 	for i, sec := range chosen {
-		runner.section(i+1, sec, sudoSkipped[sec.ID])
+		runner.section(i+1, sec)
 	}
 	runner.footer(time.Since(started))
 	if runner.stats.failed > 0 || runner.stats.cancelled {
@@ -76,19 +87,22 @@ type plainRun struct {
 	stats  plainStats
 }
 
-func (r *plainRun) section(index int, sec updater.Section, sudoSkipped bool) {
+func (r *plainRun) section(index int, sec updater.Section) {
 	if r.ctx.Err() != nil {
 		r.skipped(fmt.Sprintf("– %s skipped: cancelled", sec.Label))
 		r.stats.skipped++
 		r.stats.cancelled = true
 		return
 	}
-	if sudoSkipped {
+	if sec.Sudo && sudoCheckNonInteractive(r.ctx) != nil {
 		r.skipped(fmt.Sprintf("– %s skipped: needs sudo (no terminal)", sec.Label))
 		r.stats.skipped++
 		return
 	}
 	r.execute(index, sec)
+	if sec.Sudo {
+		invalidateSudoAfterSection()
+	}
 }
 
 func (r *plainRun) skipped(line string) {
@@ -153,24 +167,6 @@ func sectionAvailable(sec updater.Section) bool {
 	}
 	available, _ := sec.Available()
 	return available
-}
-
-// sudoSkippedSections reports the section IDs to skip because sudo would need
-// a password and there is no terminal to prompt on.
-func sudoSkippedSections(ctx context.Context, chosen []updater.Section) map[string]bool {
-	skipped := map[string]bool{}
-	if !updater.RequiresSudo(chosen) {
-		return skipped
-	}
-	if sudoCheckNonInteractive(ctx) == nil {
-		return skipped
-	}
-	for _, sec := range chosen {
-		if sec.Sudo {
-			skipped[sec.ID] = true
-		}
-	}
-	return skipped
 }
 
 func plainResultLine(label string, res updater.Result, elapsed time.Duration) string {

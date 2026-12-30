@@ -56,6 +56,19 @@ func stubSudoCheck(t *testing.T, err error) *int {
 	return calls
 }
 
+// stubSudoInvalidate replaces the sudo cleanup and returns a counter.
+func stubSudoInvalidate(t *testing.T, err error) *int {
+	t.Helper()
+	calls := new(int)
+	orig := sudoInvalidate
+	sudoInvalidate = func(context.Context) error {
+		*calls++
+		return err
+	}
+	t.Cleanup(func() { sudoInvalidate = orig })
+	return calls
+}
+
 func runPlainForTest(ctx context.Context, sections []updater.Section) (string, int) {
 	var buf bytes.Buffer
 	code := runPlain(ctx, "v1.0.0", sections, &buf)
@@ -199,6 +212,7 @@ func TestPlainChoosesOnlyAvailableDefaultSelected(t *testing.T) {
 
 func TestPlainSudoSkipAtCanonicalPosition(t *testing.T) {
 	calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+	invalidate := stubSudoInvalidate(t, nil)
 	aptRan := false
 	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
 	apt.Sudo = true
@@ -215,6 +229,9 @@ func TestPlainSudoSkipAtCanonicalPosition(t *testing.T) {
 	}
 	if *calls != 1 {
 		t.Fatalf("sudo preflight calls = %d, want 1", *calls)
+	}
+	if *invalidate != 0 {
+		t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
 	}
 	if aptRan {
 		t.Fatalf("apt must not run when sudo preflight fails")
@@ -234,6 +251,7 @@ func TestPlainSudoSkipAtCanonicalPosition(t *testing.T) {
 
 func TestPlainSudoOKRunsOSSection(t *testing.T) {
 	calls := stubSudoCheck(t, nil)
+	invalidate := stubSudoInvalidate(t, nil)
 	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
 	apt.Sudo = true
 	out, code := runPlainForTest(context.Background(), []updater.Section{apt})
@@ -243,6 +261,9 @@ func TestPlainSudoOKRunsOSSection(t *testing.T) {
 	if *calls != 1 {
 		t.Fatalf("sudo preflight calls = %d, want 1", *calls)
 	}
+	if *invalidate != 1 {
+		t.Fatalf("sudo invalidate calls = %d, want 1", *invalidate)
+	}
 	assertContainsLine(t, out, "━━━ apt ━━━")
 	assertDurationResultLine(t, out, "✓ apt ok (")
 	assertCountsLine(t, out, "ok 1  current 0  skipped 0  failed 0  elapsed ")
@@ -251,6 +272,7 @@ func TestPlainSudoOKRunsOSSection(t *testing.T) {
 func TestPlainSudoSkipUsesSudoField(t *testing.T) {
 	t.Run("apt ID without Sudo runs without preflight", func(t *testing.T) {
 		calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+		invalidate := stubSudoInvalidate(t, nil)
 		out, code := runPlainForTest(context.Background(), []updater.Section{
 			fakeSection("apt", true, updater.Result{Status: updater.StatusOK}),
 		})
@@ -260,12 +282,16 @@ func TestPlainSudoSkipUsesSudoField(t *testing.T) {
 		if *calls != 0 {
 			t.Fatalf("sudo preflight calls = %d, want 0", *calls)
 		}
+		if *invalidate != 0 {
+			t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
+		}
 		assertContainsLine(t, out, "━━━ apt ━━━")
 		assertDurationResultLine(t, out, "✓ apt ok (")
 	})
 
 	t.Run("custom ID with Sudo is skipped", func(t *testing.T) {
 		calls := stubSudoCheck(t, errors.New("sudo: a password is required"))
+		invalidate := stubSudoInvalidate(t, nil)
 		customRan := false
 		custom := fakeSection("custom", true, updater.Result{Status: updater.StatusOK})
 		custom.Sudo = true
@@ -280,6 +306,9 @@ func TestPlainSudoSkipUsesSudoField(t *testing.T) {
 		if *calls != 1 {
 			t.Fatalf("sudo preflight calls = %d, want 1", *calls)
 		}
+		if *invalidate != 0 {
+			t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
+		}
 		if customRan {
 			t.Fatal("custom sudo section must not run when sudo preflight fails")
 		}
@@ -291,6 +320,66 @@ func TestPlainSudoSkipUsesSudoField(t *testing.T) {
 		assertContainsLine(t, out, "No sections ran.")
 		assertNoAllPassed(t, out)
 	})
+}
+
+func TestPlainSudoCheckAndCleanupHappenAtSudoSection(t *testing.T) {
+	var order []string
+	origCheck, origInvalidate := sudoCheckNonInteractive, sudoInvalidate
+	sudoCheckNonInteractive = func(context.Context) error { order = append(order, "check"); return nil }
+	sudoInvalidate = func(context.Context) error { order = append(order, "cleanup"); return nil }
+	t.Cleanup(func() { sudoCheckNonInteractive, sudoInvalidate = origCheck, origInvalidate })
+
+	brew := fakeSection("brew", true, updater.Result{Status: updater.StatusOK})
+	brew.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		order = append(order, "brew")
+		return updater.Result{Status: updater.StatusOK}
+	}
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	apt.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		order = append(order, "apt")
+		return updater.Result{Status: updater.StatusOK}
+	}
+	out, code := runPlainForTest(context.Background(), []updater.Section{brew, apt})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; output:\n%s", code, out)
+	}
+	if got := strings.Join(order, ","); got != "brew,check,apt,cleanup" {
+		t.Fatalf("order = %q, want brew,check,apt,cleanup", got)
+	}
+}
+
+func TestPlainSudoCleanupRunsWhenSectionFails(t *testing.T) {
+	stubSudoCheck(t, nil)
+	invalidate := stubSudoInvalidate(t, nil)
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusFailed, Note: "boom"})
+	apt.Sudo = true
+	out, code := runPlainForTest(context.Background(), []updater.Section{apt})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
+	}
+	if *invalidate != 1 {
+		t.Fatalf("invalidate calls = %d, want 1", *invalidate)
+	}
+}
+
+func TestPlainCancelledBeforeSudoSectionSkipsSudoCalls(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	checkCalls, invalidateCalls := stubSudoCheck(t, errors.New("must not be called")), stubSudoInvalidate(t, errors.New("must not be called"))
+	brew := fakeSection("brew", true, updater.Result{Status: updater.StatusOK})
+	brew.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		cancel()
+		return updater.Result{Status: updater.StatusOK}
+	}
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	out, _ := runPlainForTest(ctx, []updater.Section{brew, apt})
+	if *checkCalls != 0 || *invalidateCalls != 0 {
+		t.Fatalf("sudo calls = %d/%d, want 0/0; output:\n%s", *checkCalls, *invalidateCalls, out)
+	}
+	if !strings.Contains(out, "– apt skipped: cancelled") {
+		t.Fatalf("missing cancelled skip:\n%s", out)
+	}
 }
 
 func TestPlainNoSudoCheckWithoutOSSection(t *testing.T) {

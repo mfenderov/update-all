@@ -197,6 +197,9 @@ func TestIntegrationPlainOrderAndVersion(t *testing.T) {
 	}
 	assertContains(t, stdout, "✓ cloudflared ok")
 	assertContains(t, stdout, "All sections passed ✓")
+	if log := env.log(t); !strings.Contains(log, "sudo -k") {
+		t.Fatalf("missing sudo -k cleanup; log:\n%s", log)
+	}
 	if log := env.log(t); strings.Contains(log, "do-release-upgrade") {
 		t.Fatalf("interactive do-release-upgrade must never run in plain mode; log:\n%s", log)
 	}
@@ -233,6 +236,7 @@ func TestIntegrationOSSkipsWithoutPasswordlessSudo(t *testing.T) {
 	assertContains(t, stdout, "All sections passed ✓")
 	log := env.log(t)
 	assertContains(t, log, "sudo -n -v")
+	assertNotContains(t, log, "sudo -k")
 	assertContains(t, log, "brew update")
 	assertNotContains(t, log, "sudo apt")
 	assertNotContains(t, stdout, "━━━ apt ━━━")
