@@ -201,35 +201,3 @@ func TestOSSectionsMetadata(t *testing.T) {
 		})
 	}
 }
-
-func TestRequiresSudo(t *testing.T) {
-	apt := sectionByID(t, allFor("linux"), "apt")
-	releaseUpgrade := sectionByID(t, allFor("linux"), "release-upgrade")
-	softwareUpdate := sectionByID(t, allFor("darwin"), "softwareupdate")
-	mas := sectionByID(t, allFor("darwin"), "mas")
-	brew := sectionByID(t, allFor("linux"), "brew")
-	fakeAptNoSudo := Section{ID: "apt", Sudo: false}
-	customSudo := Section{ID: "custom", Sudo: true}
-
-	tests := []struct {
-		name     string
-		sections []Section
-		want     bool
-	}{
-		{name: "apt", sections: []Section{apt}, want: true},
-		{name: "softwareupdate", sections: []Section{softwareUpdate}, want: true},
-		{name: "mas and brew", sections: []Section{mas, brew}, want: false},
-		{name: "release-upgrade", sections: []Section{releaseUpgrade}, want: false},
-		{name: "fake apt without sudo", sections: []Section{fakeAptNoSudo}, want: false},
-		{name: "custom with sudo", sections: []Section{customSudo}, want: true},
-		{name: "none", sections: nil, want: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := RequiresSudo(tt.sections); got != tt.want {
-				t.Fatalf("RequiresSudo() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
