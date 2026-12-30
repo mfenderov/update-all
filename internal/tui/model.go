@@ -28,6 +28,12 @@ type Options struct {
 	Exec func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd
 	// Store backs the add/edit/delete flows. Nil disables n/e/d.
 	Store SectionStore
+	// SudoCheck probes for a valid sudo ticket before a sudo section.
+	// Nil => updater.SudoCheckNonInteractive.
+	SudoCheck func(context.Context) error
+	// SudoInvalidate clears cached sudo credentials after a sudo section.
+	// Nil => updater.SudoInvalidate.
+	SudoInvalidate func(context.Context) error
 }
 
 type phase int
@@ -60,9 +66,16 @@ type doneMsg struct {
 	result updater.Result
 }
 
-// sudoDoneMsg is delivered when the sudo -v preflight finishes.
-type sudoDoneMsg struct {
-	err error
+// sudoCheckDoneMsg is delivered when the non-interactive sudo check finishes.
+type sudoCheckDoneMsg struct {
+	index int
+	err   error
+}
+
+// sudoAuthDoneMsg is delivered when the interactive sudo -v prompt finishes.
+type sudoAuthDoneMsg struct {
+	index int
+	err   error
 }
 
 // interactiveDoneMsg is delivered when an interactive section finishes.
@@ -100,6 +113,10 @@ type Model struct {
 	height       int
 	quitting     bool
 	awaitingSudo bool
+	sudoActive   bool
+
+	sudoCheck      func(context.Context) error
+	sudoInvalidate func(context.Context) error
 
 	store   SectionStore
 	form    *formState
@@ -155,6 +172,14 @@ func NewModel(opts Options) Model {
 		m.execFn = func(cmd *exec.Cmd, done func(error) tea.Msg) tea.Cmd {
 			return tea.ExecProcess(cmd, tea.ExecCallback(done))
 		}
+	}
+	m.sudoCheck = opts.SudoCheck
+	if m.sudoCheck == nil {
+		m.sudoCheck = updater.SudoCheckNonInteractive
+	}
+	m.sudoInvalidate = opts.SudoInvalidate
+	if m.sudoInvalidate == nil {
+		m.sudoInvalidate = updater.SudoInvalidate
 	}
 	m.rows = buildChecklistRows(opts.Sections)
 	m.runViewport = newViewport(m.viewportWidth(), m.logHeight())
@@ -256,8 +281,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.handleLine(msg)
 	case doneMsg:
 		return m, m.handleDone(msg)
-	case sudoDoneMsg:
-		return m, m.handleSudoDone(msg)
+	case sudoCheckDoneMsg:
+		return m, m.handleSudoCheckDone(msg)
+	case sudoAuthDoneMsg:
+		return m, m.handleSudoAuthDone(msg)
 	case interactiveDoneMsg:
 		return m, m.handleInteractiveDone(msg)
 	default:
@@ -443,30 +470,37 @@ func (m *Model) confirmStart() tea.Cmd {
 		return nil
 	}
 	m.clearNote()
-	if updater.RequiresSudo(selected) {
-		m.awaitingSudo = true
-		return m.execFn(exec.Command("sudo", "-v"), func(err error) tea.Msg {
-			return sudoDoneMsg{err: err}
-		})
-	}
 	return m.beginRun(selected)
 }
 
-func (m *Model) handleSudoDone(msg sudoDoneMsg) tea.Cmd {
-	if !m.awaitingSudo {
+func (m *Model) handleSudoCheckDone(msg sudoCheckDoneMsg) tea.Cmd {
+	if m.phase != phaseRunning || !m.awaitingSudo || msg.index != m.current {
+		return nil
+	}
+	if msg.err == nil {
+		m.awaitingSudo = false
+		m.sudoActive = true
+		return m.startSection(m.selected[m.current])
+	}
+	return m.execFn(exec.Command("sudo", "-v"), func(err error) tea.Msg {
+		return sudoAuthDoneMsg{index: msg.index, err: err}
+	})
+}
+
+func (m *Model) handleSudoAuthDone(msg sudoAuthDoneMsg) tea.Cmd {
+	if m.phase != phaseRunning || !m.awaitingSudo || msg.index != m.current {
 		return nil
 	}
 	m.awaitingSudo = false
 	if msg.err != nil {
-		m.setError("sudo authentication failed")
-		return nil
+		m.sectionStartedAt = time.Now()
+		return m.advanceAfterResult(msg.index, updater.Result{
+			Status: updater.StatusSkipped,
+			Note:   "sudo authentication failed",
+		})
 	}
-	selected := m.selectedSections()
-	if len(selected) == 0 {
-		m.setWarn("nothing selected — toggle at least one section")
-		return nil
-	}
-	return m.beginRun(selected)
+	m.sudoActive = true
+	return m.startSection(m.selected[m.current])
 }
 
 // --- run lifecycle -------------------------------------------------------
@@ -484,6 +518,8 @@ func (m *Model) beginRun(selected []updater.Section) tea.Cmd {
 	m.showLog = false
 	m.followTail = true
 	m.awaitingInteractive = false
+	m.awaitingSudo = false
+	m.sudoActive = false
 	m.startedAt = time.Now()
 	m.finishedAt = time.Time{}
 	m.runCtx, m.cancel = context.WithCancel(m.parentContext())
@@ -495,11 +531,32 @@ func (m *Model) startCurrentSection() tea.Cmd {
 	if m.current < 0 || m.current >= len(m.selected) {
 		return nil
 	}
-	m.sectionStartedAt = time.Now()
 	sec := m.selected[m.current]
 	if sec.Interactive != nil {
+		m.sectionStartedAt = time.Now()
 		return m.startInteractive(sec)
 	}
+	if sec.Sudo {
+		return m.startSudoCheck(m.current)
+	}
+	return m.startSection(sec)
+}
+
+// startSudoCheck probes for a valid sudo ticket before running a sudo section.
+func (m *Model) startSudoCheck(index int) tea.Cmd {
+	m.awaitingSudo = true
+	m.sudoActive = false
+	m.sectionStartedAt = time.Now()
+	check := m.sudoCheck
+	ctx := m.runCtx
+	return func() tea.Msg {
+		return sudoCheckDoneMsg{index: index, err: check(ctx)}
+	}
+}
+
+// startSection launches the bridge goroutine for a section.
+func (m *Model) startSection(sec updater.Section) tea.Cmd {
+	m.sectionStartedAt = time.Now()
 	m.events = make(chan runMsg, eventsBufferSize)
 	m.bridgeDone = make(chan struct{})
 	cmd := startSectionCmd(m.runCtx, m.current, sec, m.events, m.bridgeDone)
@@ -530,7 +587,7 @@ func interactiveCommandDisplay(sec updater.Section, cmd *exec.Cmd) string {
 }
 
 func (m *Model) handleLine(msg lineMsg) tea.Cmd {
-	if m.phase != phaseRunning || m.awaitingInteractive {
+	if m.phase != phaseRunning || m.awaitingInteractive || m.awaitingSudo {
 		return nil
 	}
 	if msg.index != m.current {
@@ -544,7 +601,7 @@ func (m *Model) handleLine(msg lineMsg) tea.Cmd {
 }
 
 func (m *Model) handleDone(msg doneMsg) tea.Cmd {
-	if m.phase != phaseRunning || m.awaitingInteractive {
+	if m.phase != phaseRunning || m.awaitingInteractive || m.awaitingSudo {
 		return nil
 	}
 	if msg.index != m.current || m.isFinished(msg.index) {
@@ -593,8 +650,24 @@ func (m *Model) isFinished(index int) bool {
 	return index >= 0 && index < len(m.finished) && m.finished[index]
 }
 
+const sudoCleanupTimeout = 5 * time.Second
+
+// invalidateSudo clears cached sudo credentials when a sudo section is active
+// or sudo authentication is pending, since sudo -v may already have succeeded.
+func (m *Model) invalidateSudo() {
+	if !m.sudoActive && !m.awaitingSudo {
+		return
+	}
+	m.sudoActive = false
+	m.awaitingSudo = false
+	ctx, cancel := context.WithTimeout(context.Background(), sudoCleanupTimeout)
+	defer cancel()
+	_ = m.sudoInvalidate(ctx)
+}
+
 // advanceAfterResult records a result and starts the next section or summary.
 func (m *Model) advanceAfterResult(index int, result updater.Result) tea.Cmd {
+	m.invalidateSudo()
 	m.recordResult(index, result)
 	if index+1 >= len(m.selected) {
 		m.finishRun()
@@ -632,6 +705,8 @@ func (m *Model) cancelRun() {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.invalidateSudo()
+	m.awaitingSudo = false
 	m.failCurrentAndRest()
 	m.phase = phaseSummary
 	m.finishedAt = time.Now()

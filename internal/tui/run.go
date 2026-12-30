@@ -53,6 +53,8 @@ func (m Model) shutdownRun() {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.invalidateSudo()
+	m.awaitingSudo = false
 	if m.bridgeDone == nil {
 		return
 	}

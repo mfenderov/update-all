@@ -412,24 +412,6 @@ func TestChecklistNoteKindsAndStyles(t *testing.T) {
 		t.Errorf("after cursor move: note=%q kind=%v, want cleared noteNone", warn.note, warn.noteKind)
 	}
 
-	// Sudo authentication failure stays an error.
-	apt := testAvailableSection("apt")
-	apt.Sudo = true
-	rec := &testExecRecorder{}
-	sudo := NewModel(Options{
-		Version:  "test",
-		Sections: []updater.Section{apt},
-		Exec:     rec.exec,
-	})
-	sudo, _ = sendKey(sudo, specialKey(tea.KeyEnter))
-	sudo, _ = sendMsg(sudo, sudoDoneMsg{err: errors.New("exit status 1")})
-	if sudo.noteKind != noteError {
-		t.Errorf("sudo failure noteKind = %v, want noteError", sudo.noteKind)
-	}
-	if !strings.Contains(viewText(sudo), errorStyle.Render("sudo authentication failed")) {
-		t.Errorf("sudo failure not rendered with errorStyle:\n%q", viewText(sudo))
-	}
-
 	// Delete store failure stays an error.
 	store := &fakeStore{removeFn: func(string) ([]updater.Section, error) {
 		return nil, errors.New("disk full")

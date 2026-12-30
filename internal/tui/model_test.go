@@ -806,68 +806,184 @@ func TestSummaryEnterQuitsOnAllPass(t *testing.T) {
 	}
 }
 
-func TestSudoPreflight(t *testing.T) {
+func TestSudoAuthenticationIsDeferredToSudoSection(t *testing.T) {
+	brew := testAvailableSection("brew")
 	apt := testAvailableSection("apt")
 	apt.Sudo = true
 	rec := &testExecRecorder{}
+	checkCalls := 0
+	invalidateCalls := 0
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{brew, apt},
+		Exec:     rec.exec,
+		SudoCheck: func(context.Context) error {
+			checkCalls++
+			return errors.New("password required")
+		},
+		SudoInvalidate: func(context.Context) error {
+			invalidateCalls++
+			return nil
+		},
+	})
+	m, _ = sendKey(m, specialKey(tea.KeyEnter))
+	if m.phase != phaseRunning {
+		t.Fatalf("phase = %v, want running", m.phase)
+	}
+	if len(rec.cmds) != 0 || checkCalls != 0 {
+		t.Fatalf("sudo used before reaching sudo section: cmds=%d checks=%d", len(rec.cmds), checkCalls)
+	}
+	m, cmd := sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusOK}})
+	if cmd == nil {
+		t.Fatal("reaching sudo section returned nil cmd, want sudo check cmd")
+	}
+	msg, ok := cmd().(sudoCheckDoneMsg)
+	if !ok || msg.index != 1 || msg.err == nil || checkCalls != 1 {
+		t.Fatalf("sudo check msg = %#v, ok=%v, calls=%d", msg, ok, checkCalls)
+	}
+	m, _ = sendMsg(m, msg)
+	if len(rec.cmds) != 1 || strings.Join(rec.cmds[0].Args, " ") != "sudo -v" {
+		t.Fatalf("exec cmds = %v, want sudo -v", rec.cmds)
+	}
+	if invalidateCalls != 0 {
+		t.Fatalf("invalidate called before section: %d", invalidateCalls)
+	}
+	m, _ = sendMsg(m, rec.lastDone()(nil))
+	if !m.sudoActive {
+		t.Fatal("sudoActive = false after sudo -v success")
+	}
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{Status: updater.StatusOK}})
+	if invalidateCalls != 1 {
+		t.Fatalf("invalidate calls = %d, want 1", invalidateCalls)
+	}
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+}
+
+func TestSudoCheckSuccessSkipsPromptAndInvalidatesAfterFailure(t *testing.T) {
+	apt := testAvailableSection("apt")
+	apt.Sudo = true
+	rec := &testExecRecorder{}
+	invalidateCalls := 0
+	m := NewModel(Options{
+		Version:        "test",
+		Sections:       []updater.Section{apt},
+		Exec:           rec.exec,
+		SudoCheck:      func(context.Context) error { return nil },
+		SudoInvalidate: func(context.Context) error { invalidateCalls++; return nil },
+	})
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	m, _ = sendMsg(m, cmd())
+	if len(rec.cmds) != 0 {
+		t.Fatalf("exec called despite valid ticket: %v", rec.cmds)
+	}
+	m, _ = sendMsg(m, doneMsg{index: 0, result: updater.Result{Status: updater.StatusFailed, Note: "boom"}})
+	if invalidateCalls != 1 {
+		t.Fatalf("invalidate calls = %d, want 1", invalidateCalls)
+	}
+	if m.phase != phaseSummary {
+		t.Fatalf("phase = %v, want summary", m.phase)
+	}
+}
+
+func TestSudoAuthFailureSkipsSectionAndContinues(t *testing.T) {
+	apt := testAvailableSection("apt")
+	apt.Sudo = true
+	brew := testAvailableSection("brew")
+	rec := &testExecRecorder{}
+	invalidateCalls := 0
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{apt, brew},
+		Exec:     rec.exec,
+		SudoCheck: func(context.Context) error {
+			return errors.New("password required")
+		},
+		SudoInvalidate: func(context.Context) error { invalidateCalls++; return nil },
+	})
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	m, _ = sendMsg(m, cmd())
+	m, _ = sendMsg(m, rec.lastDone()(errors.New("exit status 1")))
+	if m.results[0].Status != updater.StatusSkipped || m.results[0].Note != "sudo authentication failed" {
+		t.Fatalf("apt result = %+v, want skipped auth failure", m.results[0])
+	}
+	if invalidateCalls != 0 {
+		t.Fatalf("invalidate calls = %d, want 0 after auth failure", invalidateCalls)
+	}
+	if m.phase != phaseRunning || m.current != 1 {
+		t.Fatalf("phase/current = %v/%d, want running/1", m.phase, m.current)
+	}
+	m, _ = sendMsg(m, doneMsg{index: 1, result: updater.Result{Status: updater.StatusOK}})
+	if m.phase != phaseSummary || m.ExitCode() != 0 {
+		t.Fatalf("phase/exit = %v/%d, want summary/0", m.phase, m.ExitCode())
+	}
+}
+
+func TestCancelWhileAwaitingSudoInvalidatesPendingTicket(t *testing.T) {
+	apt := testAvailableSection("apt")
+	apt.Sudo = true
+	rec := &testExecRecorder{}
+	invalidateCalls := 0
 	m := NewModel(Options{
 		Version:  "test",
 		Sections: []updater.Section{apt},
 		Exec:     rec.exec,
+		SudoCheck: func(context.Context) error {
+			return errors.New("password required")
+		},
+		SudoInvalidate: func(context.Context) error { invalidateCalls++; return nil },
 	})
-
 	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
-	if cmd == nil {
-		t.Fatal("enter with sudo section returned nil cmd, want Exec cmd for sudo -v")
+	m, _ = sendMsg(m, cmd())
+	if !m.awaitingSudo || m.sudoActive {
+		t.Fatalf("state = awaitingSudo:%v sudoActive:%v, want true/false", m.awaitingSudo, m.sudoActive)
 	}
-	got := rec.lastCmd()
-	if got == nil {
-		t.Fatal("Exec was not called for sudo preflight")
+	m, _ = sendKey(m, ctrlCKey())
+	if invalidateCalls != 1 || m.phase != phaseSummary {
+		t.Fatalf("calls/phase = %d/%v, want 1/summary", invalidateCalls, m.phase)
 	}
-	if strings.Join(got.Args, " ") != "sudo -v" {
-		t.Fatalf("sudo cmd = %v, want [sudo -v]", got.Args)
+	m, _ = sendMsg(m, sudoAuthDoneMsg{index: 0, err: nil})
+	if invalidateCalls != 1 || m.phase != phaseSummary {
+		t.Fatalf("late auth done changed state: calls/phase = %d/%v, want 1/summary", invalidateCalls, m.phase)
 	}
-	if m.phase != phaseChecklist || !m.awaitingSudo {
-		t.Fatalf("phase=%v awaitingSudo=%v, want checklist+awaitingSudo", m.phase, m.awaitingSudo)
-	}
+}
 
-	// Failure: stay in checklist with inline error, nothing runs.
-	m, _ = sendMsg(m, sudoDoneMsg{err: errors.New("exit status 1")})
-	if m.phase != phaseChecklist {
-		t.Fatalf("phase = %v, want checklist after sudo failure", m.phase)
+func TestCancelAndShutdownInvalidateActiveSudo(t *testing.T) {
+	newActive := func(t *testing.T, invalidations *int) Model {
+		apt := testAvailableSection("apt")
+		apt.Sudo = true
+		m := NewModel(Options{
+			Version:        "test",
+			Sections:       []updater.Section{apt},
+			SudoCheck:      func(context.Context) error { return nil },
+			SudoInvalidate: func(context.Context) error { *invalidations++; return nil },
+		})
+		m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+		m, _ = sendMsg(m, cmd())
+		if !m.sudoActive {
+			t.Fatal("sudoActive = false before cancel/shutdown check")
+		}
+		return m
 	}
-	if m.awaitingSudo {
-		t.Error("awaitingSudo still true after sudo failure")
-	}
-	if len(m.selected) != 0 {
-		t.Errorf("selected = %v after sudo failure, want empty", m.selected)
-	}
-	if m.noteKind != noteError {
-		t.Errorf("sudo failure noteKind = %v, want noteError", m.noteKind)
-	}
-	if !strings.Contains(viewText(m), "sudo authentication failed") {
-		t.Errorf("view lacks sudo failure note:\n%s", viewText(m))
-	}
-	if !strings.Contains(viewText(m), errorStyle.Render("sudo authentication failed")) {
-		t.Errorf("sudo failure note not errorStyle:\n%q", viewText(m))
-	}
-
-	// Success path on a fresh model: enter again, then nil-error done -> running.
-	rec2 := &testExecRecorder{}
-	m2 := NewModel(Options{
-		Version:  "test",
-		Sections: []updater.Section{apt},
-		Exec:     rec2.exec,
+	t.Run("ctrl+c", func(t *testing.T) {
+		calls := 0
+		m := newActive(t, &calls)
+		m, _ = sendKey(m, ctrlCKey())
+		if calls != 1 || m.phase != phaseSummary {
+			t.Fatalf("calls/phase = %d/%v, want 1/summary", calls, m.phase)
+		}
 	})
-	m2, _ = sendKey(m2, specialKey(tea.KeyEnter))
-	done := rec2.lastDone()
-	if done == nil {
-		t.Fatal("no sudo done callback captured")
-	}
-	m2, _ = sendMsg(m2, done(nil))
-	if m2.phase != phaseRunning {
-		t.Fatalf("phase = %v, want running after sudo success; view:\n%s", m2.phase, viewText(m2))
-	}
+	t.Run("shutdownRun", func(t *testing.T) {
+		calls := 0
+		m := newActive(t, &calls)
+		m.bridgeDone = nil
+		m.cancel = nil
+		m.shutdownRun()
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1", calls)
+		}
+	})
 }
 
 func TestInteractiveSectionHandover(t *testing.T) {
