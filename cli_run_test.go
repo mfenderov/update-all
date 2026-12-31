@@ -696,6 +696,53 @@ func TestRunJSONSudoRunsAndInvalidates(t *testing.T) {
 	}
 }
 
+func TestRunJSONCancelledDuringSudoProbeReportsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	orig := sudoCheckNonInteractive
+	sudoCheckNonInteractive = func(context.Context) error {
+		// SIGINT/SIGTERM interrupts the probe itself: it cancels the
+		// run context and fails.
+		cancel()
+		return errors.New("signal: interrupted")
+	}
+	t.Cleanup(func() { sudoCheckNonInteractive = orig })
+	invalidate := stubSudoInvalidate(t, nil)
+	aptRan := false
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	apt.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		aptRan = true
+		return updater.Result{Status: updater.StatusOK}
+	}
+	events, code := runJSONEventsForTest(t, ctx, "v-test", []updater.Section{apt})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1", code)
+	}
+	if aptRan {
+		t.Fatal("apt must not run after a cancelled sudo probe")
+	}
+	if *invalidate != 0 {
+		t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
+	}
+	if starts := eventsByType(events, "section_start"); len(starts) != 0 {
+		t.Fatalf("section_start events = %+v, want none", starts)
+	}
+	results := eventsByType(events, "section_result")
+	if len(results) != 1 || results[0].ID != "apt" || results[0].Status != "skipped" || results[0].Note != "cancelled" {
+		t.Fatalf("section results = %+v, want apt skipped cancelled", results)
+	}
+	summary := lastEvent(t, events, "summary")
+	if summary.OK == nil || *summary.OK {
+		t.Fatalf("summary ok = %v, want false", summary.OK)
+	}
+	if summary.Cancelled == nil || !*summary.Cancelled {
+		t.Fatalf("summary cancelled = %v, want true", summary.Cancelled)
+	}
+	assertJSONStrings(t, summary, "failed", []string{})
+	assertJSONStrings(t, summary, "skipped", []string{"apt"})
+	assertSummaryMetadata(t, summary, "v-test", 0, true)
+}
+
 func TestRunJSONCancellation(t *testing.T) {
 	t.Run("before first section", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())

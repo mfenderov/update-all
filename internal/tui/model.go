@@ -114,6 +114,10 @@ type Model struct {
 	quitting     bool
 	awaitingSudo bool
 	sudoActive   bool
+	// sudoAuthPending is true while a terminal-attached sudo -v may be in
+	// flight. Cancellation clears awaitingSudo, but a late successful
+	// sudoAuthDoneMsg must still invalidate the ticket sudo -v cached.
+	sudoAuthPending bool
 
 	sudoCheck      func(context.Context) error
 	sudoInvalidate func(context.Context) error
@@ -482,13 +486,28 @@ func (m *Model) handleSudoCheckDone(msg sudoCheckDoneMsg) tea.Cmd {
 		m.sudoActive = true
 		return m.startSection(m.selected[m.current])
 	}
-	return m.execFn(exec.Command("sudo", "-v"), func(err error) tea.Msg {
+	m.sudoAuthPending = true
+	// Binding to the run context keeps a cancelled run from starting
+	// sudo -v when the queued handover executes after Ctrl+C: Start
+	// refuses to launch a process whose context is already done.
+	return m.execFn(exec.CommandContext(m.runCtx, "sudo", "-v"), func(err error) tea.Msg {
 		return sudoAuthDoneMsg{index: msg.index, err: err}
 	})
 }
 
 func (m *Model) handleSudoAuthDone(msg sudoAuthDoneMsg) tea.Cmd {
+	if !m.sudoAuthPending {
+		return nil
+	}
+	m.sudoAuthPending = false
 	if m.phase != phaseRunning || !m.awaitingSudo || msg.index != m.current {
+		// The run was cancelled or moved on while sudo -v was in flight.
+		// A successful sudo -v still cached a ticket, so clear it before
+		// discarding the result; a failure cached nothing.
+		if msg.err == nil {
+			m.sudoActive = true
+			m.invalidateSudo()
+		}
 		return nil
 	}
 	m.awaitingSudo = false
@@ -520,6 +539,7 @@ func (m *Model) beginRun(selected []updater.Section) tea.Cmd {
 	m.awaitingInteractive = false
 	m.awaitingSudo = false
 	m.sudoActive = false
+	m.sudoAuthPending = false
 	m.startedAt = time.Now()
 	m.finishedAt = time.Time{}
 	m.runCtx, m.cancel = context.WithCancel(m.parentContext())

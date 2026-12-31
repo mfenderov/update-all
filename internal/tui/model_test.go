@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -943,9 +944,58 @@ func TestCancelWhileAwaitingSudoInvalidatesPendingTicket(t *testing.T) {
 	if invalidateCalls != 1 || m.phase != phaseSummary {
 		t.Fatalf("calls/phase = %d/%v, want 1/summary", invalidateCalls, m.phase)
 	}
+	// sudo -v may already have been running when Ctrl+C arrived and can
+	// still finish successfully afterwards, so a late auth success must
+	// clear the cached ticket before the result is discarded.
 	m, _ = sendMsg(m, sudoAuthDoneMsg{index: 0, err: nil})
-	if invalidateCalls != 1 || m.phase != phaseSummary {
-		t.Fatalf("late auth done changed state: calls/phase = %d/%v, want 1/summary", invalidateCalls, m.phase)
+	if invalidateCalls != 2 {
+		t.Fatalf("invalidate calls = %d after late auth success, want 2", invalidateCalls)
+	}
+	if m.phase != phaseSummary || m.sudoActive || m.sudoAuthPending {
+		t.Fatalf("late auth state = phase:%v sudoActive:%v pending:%v, want summary/false/false",
+			m.phase, m.sudoActive, m.sudoAuthPending)
+	}
+	// A late auth failure (for example a cancelled Start) cached no
+	// ticket, so it needs no further cleanup.
+	m, _ = sendMsg(m, sudoAuthDoneMsg{index: 0, err: context.Canceled})
+	if invalidateCalls != 2 {
+		t.Fatalf("invalidate calls = %d after late auth failure, want 2", invalidateCalls)
+	}
+}
+
+func TestSudoHandoverIsBoundToRunContext(t *testing.T) {
+	apt := testAvailableSection("apt")
+	apt.Sudo = true
+	rec := &testExecRecorder{}
+	m := NewModel(Options{
+		Version:  "test",
+		Sections: []updater.Section{apt},
+		Exec:     rec.exec,
+		SudoCheck: func(context.Context) error {
+			return errors.New("password required")
+		},
+	})
+	m, cmd := sendKey(m, specialKey(tea.KeyEnter))
+	m, _ = sendMsg(m, cmd())
+	handover := rec.lastCmd()
+	if handover == nil || strings.Join(handover.Args, " ") != "sudo -v" {
+		t.Fatalf("handover cmd = %v, want sudo -v", handover)
+	}
+	// Binding the handover to the run context keeps a cancelled run from
+	// starting sudo -v once the queued handover executes: Cmd.Start
+	// refuses to launch a process whose context is already done.
+	if handover.Cancel == nil {
+		t.Fatal("sudo -v handover was not built with exec.CommandContext")
+	}
+	bound := reflect.ValueOf(handover).Elem().FieldByName("ctx")
+	if !bound.IsValid() || bound.IsNil() {
+		t.Fatal("sudo -v handover has no bound context")
+	}
+	if bound.Elem().Kind() != reflect.Pointer || bound.Elem().Pointer() != reflect.ValueOf(m.runCtx).Pointer() {
+		t.Fatalf("handover context = %v, want the run context", bound.Elem())
+	}
+	if !m.sudoAuthPending {
+		t.Fatal("sudoAuthPending = false while the handover is in flight")
 	}
 }
 

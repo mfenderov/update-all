@@ -215,7 +215,15 @@ func runJSON(ctx context.Context, version string, chosen []updater.Section, out 
 			continue
 		}
 		if sec.Sudo && sudoCheckNonInteractive(ctx) != nil {
-			_ = encoder.Encode(skippedSectionResult(sec, "needs sudo (no terminal)"))
+			// A failed probe usually means sudo needs a password. It can
+			// also mean SIGINT/SIGTERM interrupted the probe; a cancelled
+			// run must not be reported as a sudo skip.
+			note := "needs sudo (no terminal)"
+			if ctx.Err() != nil {
+				note = "cancelled"
+				cancelled = true
+			}
+			_ = encoder.Encode(skippedSectionResult(sec, note))
 			skipped = append(skipped, sec.ID)
 			continue
 		}

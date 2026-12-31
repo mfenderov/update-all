@@ -382,6 +382,42 @@ func TestPlainCancelledBeforeSudoSectionSkipsSudoCalls(t *testing.T) {
 	}
 }
 
+func TestPlainCancelledDuringSudoProbeReportsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	orig := sudoCheckNonInteractive
+	sudoCheckNonInteractive = func(context.Context) error {
+		// SIGINT/SIGTERM interrupts the probe itself: it cancels the
+		// run context and fails.
+		cancel()
+		return errors.New("signal: interrupted")
+	}
+	t.Cleanup(func() { sudoCheckNonInteractive = orig })
+	invalidate := stubSudoInvalidate(t, nil)
+	aptRan := false
+	apt := fakeSection("apt", true, updater.Result{Status: updater.StatusOK})
+	apt.Sudo = true
+	apt.Run = func(ctx context.Context, emit updater.Emit) updater.Result {
+		aptRan = true
+		return updater.Result{Status: updater.StatusOK}
+	}
+	out, code := runPlainForTest(ctx, []updater.Section{apt})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; output:\n%s", code, out)
+	}
+	if aptRan {
+		t.Fatal("apt must not run after a cancelled sudo probe")
+	}
+	if *invalidate != 0 {
+		t.Fatalf("sudo invalidate calls = %d, want 0", *invalidate)
+	}
+	assertContainsLine(t, out, "– apt skipped: cancelled")
+	if strings.Contains(out, "needs sudo (no terminal)") {
+		t.Fatalf("cancelled probe must not be reported as a sudo skip:\n%s", out)
+	}
+	assertContainsLine(t, out, "Cancelled.")
+	assertNoAllPassed(t, out)
+}
+
 func TestPlainNoSudoCheckWithoutOSSection(t *testing.T) {
 	calls := stubSudoCheck(t, errors.New("must not be called"))
 	out, code := runPlainForTest(context.Background(), []updater.Section{

@@ -95,7 +95,15 @@ func (r *plainRun) section(index int, sec updater.Section) {
 		return
 	}
 	if sec.Sudo && sudoCheckNonInteractive(r.ctx) != nil {
-		r.skipped(fmt.Sprintf("– %s skipped: needs sudo (no terminal)", sec.Label))
+		// A failed probe usually means sudo needs a password. It can
+		// also mean SIGINT/SIGTERM interrupted the probe; a cancelled
+		// run must not be reported as a sudo skip.
+		note := "needs sudo (no terminal)"
+		if r.ctx.Err() != nil {
+			note = "cancelled"
+			r.stats.cancelled = true
+		}
+		r.skipped(fmt.Sprintf("– %s skipped: %s", sec.Label, note))
 		r.stats.skipped++
 		return
 	}
