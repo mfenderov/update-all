@@ -725,8 +725,12 @@ func TestWriteSymlinkTarget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("eval link: %v", err)
 		}
-		if resolved != target {
-			t.Fatalf("link resolved to %q, want %q", resolved, target)
+		wantResolved, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			t.Fatalf("eval target: %v", err)
+		}
+		if resolved != wantResolved {
+			t.Fatalf("link resolved to %q, want %q", resolved, wantResolved)
 		}
 		data, err := os.ReadFile(target)
 		if err != nil {
